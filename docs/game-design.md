@@ -1,7 +1,7 @@
-# KINETIC PATCH — Game Design Document (GDD)
+# KRAFTWERK — Game Design Document (GDD)
 
-> **Status:** Initial Baseline Captured from Source Doc  
-> **Source:** [Kraftwerk Game Design & Rust Technical Architecture — 2.5D Vector Synth Action-RPG](https://docs.google.com/document/d/1mxXifaIoujtocbf3TeXM-22LnQbvGpunX3txE-B0K28/edit)
+> **Status:** Updated with Locked Design Decisions (Rev 1.1 — Dark Scales, Generative Arps, Signal Budget, Half-Time Drop, Act I Demo Scope)  
+> **Original Concept Doc:** [Kraftwerk Game Design & Rust Technical Architecture — 2.5D Vector Synth Action-RPG](https://docs.google.com/document/d/1mxXifaIoujtocbf3TeXM-22LnQbvGpunX3txE-B0K28/edit)
 
 ---
 
@@ -9,15 +9,15 @@
 
 ### High Concept
 
-*KINETIC PATCH* is a standalone 2.5D procedural vector action-RPG where **sound design is combat engineering**. Players step into the boots of a young Japanese aspiring electronic music producer who relocates from suburban Tokyo to Berlin with nothing but a battered backpack synthesizer, high-impedance headphones, and an obsession with analog waveforms.
+*KRAFTWERK* is a standalone 2.5D vector synth action-RPG where **sound design is combat engineering**. Players step into the boots of **Aoi Takahashi**, a 20-year-old Japanese aspiring electronic music producer who relocates from suburban Tokyo to Berlin with nothing but a battered backpack synthesizer, high-impedance headphones, and an obsession with analog waveforms.
 
 ### Core Thesis: Code-Driven Audio-Visual Unity
 
-Traditional games separate rendering, gameplay logic, and audio into disconnected pipelines. *KINETIC PATCH* unifies them mathematically:
+Traditional games separate rendering, gameplay logic, and audio into disconnected pipelines. *KRAFTWERK* unifies them cleanly:
 
-1. **Zero Raster Textures, Zero Sprites:** Every visual element—from character hair strands and brutalist concrete facades to combat projectiles—is evaluated at runtime as analytical curves via GPU compute shaders using `vello` and `wgpu`. The game renders at arbitrary resolutions (including native 4K/8K HiDPI) with zero pixelation and negligible binary footprint.
-2. **Bi-Directional DSP-Physics Coupling:** Custom synthesizer patches built by the player run on a hard real-time, lock-free audio synthesis thread (`fundsp` + `cpal`). The audio parameters directly drive physics hitboxes, wind-up timing, and penetration ratings.
-3. **Direct Waveform Geometry Ingestion:** Downsampled live time-domain and frequency-domain audio ring buffers deform Bézier spline geometry in real time. Attacks are visual oscilloscopes of their exact sound.
+1. **Zero Raster Textures, Analytical GPU Vectors:** Every visual element—from SVG-backed vector character rigs and modular Berlin facades to procedural combat projectiles—is evaluated at runtime as analytical Bézier curves via GPU compute (`vello` + `wgpu`), scaling cleanly to native 4K/8K HiDPI with negligible binary footprint.
+2. **Deterministic Patch-to-Power Physics + Real-Time DSP:** Custom synthesizer patches run on a hard real-time, lock-free audio thread (`fundsp` + `cpal`). Patch parameters and generative sequencer state deterministically drive `120 Hz` physics hitboxes, wind-up timing, stagger, and penetration ratings.
+3. **Direct Waveform Geometry Ingestion:** Live time-domain and FFT audio telemetry from `synth_dsp` deforms visual Bézier spline geometry, floor grids, and brutalist equalizer facades in real time. Every attack is a visual oscilloscope of its exact sound.
 
 ---
 
@@ -25,118 +25,148 @@ Traditional games separate rendering, gameplay logic, and audio into disconnecte
 
 ### Protagonist & Aesthetic Identity
 
-The player controls **Aoi Takahashi**, a 20-year-old producer navigating Berlin's underground music scene. Rendered in a stark, variable-width vector aesthetic inspired by Japanese technical animation, her visual silhouette incorporates:
+**Aoi Takahashi** is a 20-year-old Tokyo-born hardware synthesizer enthusiast navigating Berlin's underground music scene. Rendered in a crisp, variable-width 2:1 isometric vector aesthetic inspired by Japanese technical animation:
 
-- Dynamic spring-mass chains governing her oversized flight jacket, asymmetrical bob cut, and utility headphone cable.
-- Diegetic neon vector displays embedded directly into her audio rig and jacket trim, illuminating dynamic VU meters, waveform traces, and filter envelope shapes during combat.
-- A visual tone transitioning from the cold, rain-slicked isolation of foreign transit terminals to the warm, overdriven cathode glow of underground club basements.
+- Dynamic Verlet spring-mass chains govern her oversized olive MA-1 flight jacket, asymmetrical indigo bob cut, utility headphone cable, and hip synth patch cords.
+- Diegetic neon vector displays embedded in her audio rig and jacket trim illuminate live VU meters, waveform traces, Voice Heat, and filter envelopes during combat.
+- Visual tone shifts from cold, rain-slicked foreign transit isolation to the warm, overdriven cathode glow of underground Berlin vaults and industrial power stations.
 
 ### Cast of Characters
 
-- **Aoi Takahashi:** 20-year-old Tokyo-born hardware synthesizer enthusiast and newcomer producer in Berlin. Intense, reserved, hyper-perceptive of acoustics.
-- **Lukas:** Kreuzberg maker-collective engineer and cassette tape trader. Serves as Aoi's hardware technician, providing patch cartridges, modular clone boards, and cynical local wisdom.
+- **Aoi Takahashi:** 20-year-old Tokyo-born hardware synth obsessive and newcomer producer in Berlin. Intense, reserved, hyper-perceptive of acoustics.
+- **Lukas:** Kreuzberg maker-collective engineer and cassette tape trader. Aoi's hardware technician supplying patch cartridges, Eurorack clone boards, and cynical Berlin local wisdom.
 - **Kira / "VOLT-09":** Elusive veteran underground live-act performer and rival sound-clash finalist who tests Aoi's rhythmic discipline across abandoned industrial venues.
-- **Herr Vogel:** Antagonistic Neukölln tenement landlord and property speculator whose threatening eviction notices manifest as metallic drone swarms in Act I.
+- **Herr Vogel:** Antagonistic Neukölln tenement landlord and property speculator. Kept grounded as a real human pressure (eviction deadlines and rent pressure pushing Aoi into illicit gigs), while Act I's combat foes manifest from hostile urban sonic infrastructure (faulty Altbau transformers, rogue acoustic deterrents, noise-enforcement drones).
 
 ---
 
-## 3. Five-Act Progression Arc (~10-Hour Campaign)
+## 3. Five-Act Progression Arc & Vertical Slice Scope
 
-### Time & Pacing Budget (~10 Hours Main / ~13–15 Hours Completionist)
+> **Production Scope Lock (Decision 6):** Weeks 1–20 target a **complete, shippable Act I Vertical Slice / Demo (45–60 min)** validating combat feel, generative synth gameplay, MIDI/RON sharing, and 4K/120 FPS performance before scheduling Acts II–V production.
 
-- **Gameplay Loop Split:** ~55% real-time combat & vector platform traversal, ~25% Synth Workbench tinkering & patch tuning, and ~20% narrative dialogue & urban exploration.
-- **3-Zone Rhythm per Act:**
-  1. **1 Safe-House Studio Hub** (patch crafting, dialogue, MIDI hardware testing)
-  2. **2 Distinct District Runs** (~35–45 minutes each, culminating in an intermediate mid-boss)
-  3. **1 Architectural Boss Set** (~15–20 minute multi-phase kinetic setpiece)
-- **B-Side Frequencies (Optional Content):** ~3–4 hours of optional subterranean challenge rooms, tape-trading sidequests, and hidden acoustics unlocking exotic Eurorack utility modules, alternate cosmetic vector palettes, and rare patch cartridges.
+### Full Campaign Vision (~10 Hours Main / ~13–15 Hours Completionist)
+- **Gameplay Loop Split:** ~60% real-time combat & planar vector traversal, ~20% Synth Workbench + live Soundcheck tinkering (supported by in-combat Macro Wheel & quick-swap Rack Banks), and ~20% narrative dialogue & urban exploration.
+- **3-Zone Rhythm per Act:** 1 Safe-House Studio Hub (Workbench + Live Soundcheck Dummy, dialogue, MIDI testing) → 2 Distinct District Runs → 1 Architectural Boss Setpiece.
+- **B-Side Frequencies (Optional Content):** Subterranean challenge rooms, tape-trading sidequests, and hidden acoustics unlocking exotic Eurorack utility modules, alternate vector palettes, and rare patch cartridges.
+- **Planar Traversal (No Isometric Vertical Jumping):** Traversal uses responsive ground-plane dashing and **Phase-Bridges** (Act IV `PAD / TEXTURE` freeze fields solidify shattered ground-grid chasms or halt sweeping feedback beams cleanly on the 2D ground plane).
 
-### Act-by-Act Breakdown
+### Act-by-Act Progression & Dark Tonality Arc
 
-#### Act I — Arrival & Static (~1.5 hrs | 0:00–1:30 | Neukölln WG & Späti Streets)
-- **Premise & Storyboard:** Aoi arrives at Berlin Hauptbahnhof under cold slate-grey rain. She moves into a drafty Neukölln shared flat (*Wohngemeinschaft*) with only an entry-level dual-oscillator subtractive pocket synthesizer and a battered flight jacket. Confronting paralyzing isolation, language barriers, aggressive landlord eviction threats from Herr Vogel, and noisy neighbors, she fights through nighttime neon-lit Späti alleyways against Ground Hums and Static Glitches.
-- **Boss / Setpiece:** Mini-Boss — **The Eviction Drone** (an overdriven industrial transformer boss in an alley transformer station).
-- **Core Unlocks:** Basic subtractive synthesis (Sine, Saw, Square waveforms), low-pass ladder filtering, ADSR amplitude envelopes, and tempo-synced dash mechanics.
-- **Acoustic Environment:** Thin drywall, radiator clicks, rain against single-pane glass, muted sub-bass bleed from neighboring flats, and distant U-Bahn rumbles.
-
-#### Act II — Underground Current (~2.0 hrs | 1:30–3:30 | Mauerpark Flea Markets & Kreuzberg DIY Shops)
-- **Premise & Storyboard:** Venturing through Mauerpark flea markets, maker collectives, and DIY synth repair workshops along the Spree canal, Aoi meets Lukas and trades bootleg cassette tapes for scavenged analog components, clone boards, tape delay modules, and combat upgrades. Combat intensifies against dogmatic audio purists, hostile street buskers, and territorial DIY hackers across Kreuzberg.
-- **Boss / Setpiece:** **The Resistor Baron** in a derelict boatyard.
-- **Core Unlocks:** LFO modulation routing matrix, diode-clipper overdrive, bucket-brigade device (BBD) tape delay, and pulse-width modulation (PWM), unlocking multi-hit rhythmic combos and phantom afterimage clone attacks.
-- **Acoustic Environment:** Gritty open-air flea market chatter, acoustic reflections from concrete amphitheaters, cassette tape flutter, and saturated analog warmth.
-
-#### Act III — Subterranean Pressure (~2.5 hrs | 3:30–6:00 | U-Bahn Tunnels & Concrete Bunker Clubs)
-- **Premise & Storyboard:** Aoi breaks into the clandestine underground club circuit, playing illicit basement parties within decommissioned Cold War vaults and damp U-Bahn maintenance tunnels. She battles aggressive Club Bouncer / Sub-Golems, exploitative booking sharks, and oppressive sub-bass installations.
-- **Boss / Setpiece:** Architectural mid-game climax against **The Monolith** — a 4-cabinet acoustic sound system boss commanding sub-bass shockwaves.
-- **Core Unlocks:** 4-operator FM synthesis and dynamic sidechain compression routing, introducing metallic crystalline shrapnel attacks, precise parry counters, and armor-shattering sub-bass shockwaves.
-- **Acoustic Environment:** Heavy vault dampening, claustrophobic tunnel slapback delays, metallic pipe resonances, and rib-cage-rattling sub frequencies.
-
-#### Act IV — Burnout & Feedback (~2.5 hrs | 6:00–8:30 | Abandoned Thermal Power Plant)
-- **Premise & Storyboard:** Trapped between creative burnout, blown voice chips, and creeping impostor syndrome, Aoi pushes into a colossal abandoned thermal power station for a high-stakes underground sound clash to earn a headline residency slot. Brutalist architecture turns hostile as distorted feedback loops manifest as surreal kinetic vector platform hazards. Aoi confronts rival producer **Kira / "VOLT-09"** in an intense modular duel, earning her respect.
-- **Boss / Setpiece:** Modular rival duel vs. **Kira / "VOLT-09"**.
-- **Core Unlocks:** Granular audio sampler and infinite-decay freeze reverb, enabling localized time-dilation domes, phase-shift ghost dashes, and temporary floating 2.5D vector platform steps.
-- **Acoustic Environment:** Cavernous 4-second concrete decay times, massive industrial transformer hums, metallic grain clouds, and crushing spatial acoustics.
-
-#### Act V — The Headliner Set (~1.5 hrs | 8:30–10:00 | Monolithic Mainstage / Euclid Arena)
-- **Premise & Storyboard:** The peak-time marathon live set inside a monolithic decommissioned power cathedral (Euclid Arena) where physical geometry dissolves into an abstract, 2.5D audio-reactive Euclidean plane. Stage, crowd energy, and architecture pulse as a unified visualizer locked to a 140 BPM master transport. In a multi-phase kinetic climb against physical space itself, Aoi routes all four synth engines into a mastering chain finale, triggering Drop Overload to re-sculpt Berlin's architecture into unified harmonic synthesis.
-- **Boss / Setpiece:** Multi-stage architectural/spatial finale setpiece.
-- **Core Unlocks:** Master bus mastering chain, matrix-routed chaotic feedback loops, multi-band dynamic splitting, and instantaneous patch cartridge morphing.
-- **Acoustic Environment:** Flawless high-SPL peak-time acoustic dispersion, master-compressed analog warmth, roaring crowd resonance, and full-spectrum harmonic power.
+| Act | Duration & Location | Narrative & Boss Setpiece | Core Synth & Gameplay Unlocks | Acoustic Environment |
+| :--- | :--- | :--- | :--- | :--- |
+| **Act I: Arrival & Static** *(Weeks 1–20 Demo Target)* | ~1.0–1.5 hrs \| Neukölln WG & Späti Streets | Rainy arrival at Berlin Hauptbahnhof; drafty Neukölln WG under eviction rent pressure from Herr Vogel; fighting faulty urban sonic infrastructure & rogue acoustic deterrents through neon Späti alleys. **Boss: The Eviction Transformer** (overdriven industrial alley transformer rig). | Dual-osc subtractive synth (Sine/Saw/Square), 4-pole ladder LPF, ADSR, Euclidean + basic Arp firing, tempo-synced dash. | Thin drywall, radiator hum, rain on glass, muted sub-bass bleed, distant U-Bahn rumbles. |
+| **Act II: Underground Current** | ~2.0 hrs \| Mauerpark & Kreuzberg DIY Shops | Meets Lukas at canal DIY collective; trades bootleg cassettes for scavenged clone boards; clashes with dogmatic audio purists and territorial buskers. **Boss: The Resistor Baron** (derelict boatyard). | LFO modulation matrix, diode-clipper overdrive, BBD tape delay, PWM, Turing Machine mutation, phantom afterimage combos. | Open-air flea chatter, concrete amphitheater slapback, cassette flutter, warm analog saturation. |
+| **Act III: Subterranean Pressure** | ~2.5 hrs \| U-Bahn Tunnels & Bunker Clubs | Breaks into illicit basement parties inside Cold War vaults and damp U-Bahn tunnels; battles Sub-Golem Bouncers and predatory booking sharks. **Boss: The Monolith** (4-cabinet sound system). | 4-operator FM synthesis, dynamic sidechain compression routing, metallic shrapnel attacks, precision parry counters. | Heavy vault dampening, claustrophobic tunnel slapback, pipe resonances, rib-cage sub pressure. |
+| **Act IV: Burnout & Feedback** | ~2.5 hrs \| Abandoned Thermal Power Plant | Creative burnout, blown voice cards, impostor syndrome inside a colossal power station sound clash; feedback warps the floor grid into planar chasms. **Boss: Kira / "VOLT-09"** (modular rival duel). | Granular sampler, infinite-decay freeze reverb, localized time-dilation domes, planar Phase-Bridges & ghost dashes. | Cavernous 4-second concrete decay, industrial transformer hum, metallic grain clouds. |
+| **Act V: The Headliner Set** | ~1.5 hrs \| Monolithic Mainstage / Euclid Arena | Marathon 140 BPM live set inside a decommissioned power cathedral where geometry dissolves into an audio-reactive Euclidean plane; routes all four synth engines into a mastering finale. | Master bus mastering chain, chaotic feedback matrix, multi-band splitting, instant cartridge morphing. | High-SPL peak-time dispersion, master-compressed analog warmth, roaring crowd resonance. |
 
 ---
 
-## 4. Core Gameplay Loop: "Patch-to-Power"
+## 4. Dark Scale Architecture & Musical Guardrails
+
+To guarantee that combat always sounds like an authentic, atmospheric Berlin electronic performance — never an ugly discordant screech — every stage enforces a **Dark Scale Profile** plus musical bus protection:
+
+### District Dark Scale Map
+
+| District / Encounter | Canonical Scale(s) | Semitone Offsets (from Root) | Emotional & Sonic Signature |
+| :--- | :--- | :--- | :--- |
+| **Act I: Neukölln WG & Späti Streets** | **Hirajoshi** (primary) / **Aeolian (Natural Minor)** | Hirajoshi: `[0, 2, 3, 7, 8]`<br>Aeolian: `[0, 2, 3, 5, 7, 8, 10]` | Melancholic, cybernetic, rain-slicked twilight — Hirajoshi's Japanese pentatonic `♭3` and `♭6` bridges Aoi's Tokyo origin directly with cold Berlin electronics. |
+| **Act I Boss: The Eviction Transformer** | **Phrygian** (Root F / E) | `[0, 1, 3, 5, 7, 8, 10]` | Menacing half-step `♭2` grind against industrial 50 Hz transformer buzz. |
+| **Act II: Mauerpark & Kreuzberg DIY** | **Minor Pentatonic** / **Dorian** | Minor Pent: `[0, 3, 5, 7, 10]`<br>Dorian: `[0, 2, 3, 5, 7, 9, 10]` | Dark, hypnotic acid-funk propulsion; zero-clash intervals ideal for heavy BBD tape delay trails. |
+| **Act III: U-Bahn & Bunker Clubs** | **Phrygian** (rooms) / **Phrygian Dominant** (*The Monolith*) | Phrygian: `[0, 1, 3, 5, 7, 8, 10]`<br>Phrygian Dom: `[0, 1, 4, 5, 7, 8, 10]` | Classic dark Berlin warehouse techno — relentless root-to-`♭2` bassline tension and ritualistic bunker authority. |
+| **Act IV: Thermal Power Plant** | **Locrian** (hazard rooms) / **In Sen** (*Kira / VOLT-09* duel) | Locrian: `[0, 1, 3, 5, 6, 8, 10]`<br>In Sen: `[0, 1, 5, 7, 10]` | Locrian's tritone `♭5` delivers unstable burnout dread; Japanese **In Sen** (`1, ♭2, 4, 5, ♭7`) gives Kira's duel icy, razor-sharp Phrygian intensity. |
+| **Act V: Euclid Arena Finale** | **Harmonic Minor** → **Phrygian Dominant** | Harmonic Minor: `[0, 2, 3, 5, 7, 8, 11]` | Monumental cathedral tension with dramatic leading-tone lift during the final Drop Overload — dark, powerful, never cheesy major. |
+
+### Anti-"Ugly Noise Meta" Guardrails
+1. **Scale Quantization:** All pitched combat slots quantize cleanly to the active zone's Dark Scale (players can optionally unlock an **"Industrial Free-Pitch"** toggle on noise/FM patches for deliberate dissonant builds).
+2. **Perceptual Combat Mastering Bus:** Transparent dynamic EQ & soft-clipping limiter in `synth_dsp` tames harsh 2–5 kHz self-oscillation spikes while keeping aggressive perceived grit; backing stems subtly sidechain-duck around Aoi's attacks.
+3. **Harmonic Lock Synergy:** Tuning Slot 1 (`SUB`) and Slot 2 (`LEAD`) to complementary register bands and consonant intervals (root/octave, fifth, minor third, or `♭2` Phrygian tension on boss phases) charges Crowd Resonance **+40% faster** and triggers harmonized combo finishers.
+
+---
+
+## 5. Core Gameplay Loop: "Patch-to-Power" & Generative Firing
 
 ### The Portable Rack (4 Active Loadout Slots)
 
-Combat is real-time, directional, and rhythmically quantized. Players configure their synthesizer patch rack inside safe-house studio workbenches or via quick-switch cartridge swaps. Four distinct hardware-style slots map directly to active combat abilities:
+| Slot | Label | Combat Role | Rhythmic Sweet Spot | Generative Default |
+| :--- | :--- | :--- | :--- | :--- |
+| **Slot 1** | `SUB / BASS` | Heavy / Breaker (shockwaves, stagger, shield shatter) | Quarter-note **Downbeats** (1, 2, 3, 4) | Euclidean `E(3, 8)` or `E(4, 16)` pedal root + `♭2` bounce |
+| **Slot 2** | `LEAD / ARP` | Primary / Slash & Beam (high-velocity cutting & arps) | **Eighth-note grooves** / syncopated off-beats (auto-arps 16ths when held) | Euclidean `E(5, 16)` + Arpeggiator (`UpDown` / `PedalRoot`) + Turing Machine |
+| **Slot 3** | `PAD / TEXTURE` | Utility / Field (time-dilation domes, Phase-Bridges, barriers, regen) | **Bar / Half-bar** sustained swells | Slow polyphonic dark triad/fifth drone + LFO shimmer |
+| **Slot 4** | `PERC / TRIGGER` | Parry / Counter (parry windows, deflections, EMP bursts, phase-step) | **Enemy Telegraph Beats** (visibly pulsed on the bar grid) | Transient impulse / 1-shot rhythmic counter-hit |
 
-| Slot | Hardware Label | Combat Role | Behavior & Purpose |
-| :--- | :--- | :--- | :--- |
-| **Slot 1** | `SUB / BASS` | Heavy / Breaker | Low-frequency kinetic shockwaves. Ground-grid displacement, structural destruction, enemy posture-meter depletion, and shattering armored shields. |
-| **Slot 2** | `LEAD / ARP` | Primary / Slash & Beam | High-velocity directional cutting attacks. Focused acid laser sweeps, piercing saw-waves, and rapid multi-hit arpeggiated dashes. |
-| **Slot 3** | `PAD / TEXTURE` | Utility / Field | Long-decay ambient fields. Localized time-dilation domes, phase-shifted vector platform steps, phase cancellation barriers, and health/shield regeneration buffers. |
-| **Slot 4** | `PERC / TRIGGER` | Parry / Counter | Transient-heavy single-cycle impulses. Microsecond parry windows, active rhythm deflections, transient EMP bursts, and instantaneous phase-step dodges. |
+### Generative Combat Firing Engine (Arpeggiator + Procedural Rhythm)
 
-### Deterministic Parameter-to-Physics Mapping
+Firing a synth weapon never plays one flat repetitive beep. Each slot embeds a **deterministic 120 Hz generative sequencer** driving both musical variation and kinetic attack geometry:
 
-| Synthesis Parameter | Audio DSP Function | Gameplay / Physics Translation | Visual Vector Manifestation |
-| :--- | :--- | :--- | :--- |
-| **Waveform: Sine** | Pure fundamental harmonic (no overtones) | High radial knockback, blunt kinetic force, omnidirectional shockwaves | Smooth circular expansion rings, uniform line weight |
-| **Waveform: Sawtooth** | Rich odd + even harmonic series | High armor penetration, directional slash arcs, bleed/DoT status | Jagged chevron arrays, razor-sharp offset edge splines |
-| **Waveform: Square / PWM** | Hollow odd harmonics, variable duty cycle | Wide barrier projection, structural shield crushing, directional wall sweeps | Thick rectangular beam sweeps, pulse-width line widening |
-| **Waveform: Noise** | Flat random Gaussian spectral distribution | Wide-angle shrapnel scatter, continuous chip damage, shield suppression | Dispersed stippled vector points, jittering line fragments |
-| **Filter Cutoff (Hz)** | Frequency spectrum thresholding | Projectile velocity, effective strike reach, and beam travel distance | Path length extension, forward projection scaling |
-| **Filter Resonance (Q)** | Narrow-band amplification at cutoff | Critical hit multiplier, armor shred; extreme values cause self-oscillation overload | Bright caustic edge glow, micro-jitter along Bézier normal vectors |
-| **Envelope: Attack** | Time to reach peak amplitude | Wind-up frame duration; longer attacks dramatically increase damage output | Inward converging targeting reticles, intensifying focal lines |
-| **Envelope: Decay / Sustain** | Falloff duration and sustained amplitude | Hitbox persistence, damage tick duration during continuous channeling | Lingering interior cross-hatching, sustained stroke width |
-| **Envelope: Release** | Tail duration after key release | Trailing echo traps, hazardous lingering energy fields | Trailing ghost paths that dissolve into background geometry |
-| **LFO: Rate & Depth** | Low-frequency periodic parameter cycling | Oscillates hitbox boundary scale, cyclical piercing pulses, projectile flight curves | Serpentine sinusoidal trajectory paths, pulsing stroke weight |
-| **FX: Tape Delay** | Time-delayed feedback buffer | Spawns phantom vector duplicates repeating attacks with decaying damage | Semi-transparent afterimages trailing behind original stroke |
-| **FX: Granular Freeze** | Micro-loop buffer playback | Freezes enemies in local time-dilation fields; locks physics velocity | Crystalline polygon fragmentation of surrounding vectors |
-| **FX: Bitcrusher / Overdrive** | Sample rate / bit reduction & soft clipping | Destroys enemy armor ratings, induces interrupt stagger on heavy units | Scanline jitter, vertex discretization, erratic stroke noise |
+1. **Euclidean Rhythm Generator (`Bjorklund` `E(k, n, rotation)`):**
+   - Distributes `k` attack pulses as evenly as possible across `n` subdivisions (e.g., `E(3,8)` tresillo, `E(5,16)` hypnotic Berlin pulse, `E(7,16)` dense industrial burst).
+   - *Trade-off:* Higher `k` increases fire cadence and area saturation, but splits per-pulse poise damage and raises Rack Polyphony cost.
+2. **Arpeggiator & Turing Machine Shift Register:**
+   - **Arp Modes:** `Up`, `Down`, `UpDown`, `OctaveBounce`, `PedalRoot` (alternates root anchor with rising Dark Scale notes).
+   - **Turing Machine (`Lock ↔ Mutate`, `0–100%`):** A deterministic 8- or 16-step shift register. At `0%`, the weapon loops a tight hypnotic phrase; at `25–50%`, individual steps gradually mutate within the zone's Dark Scale so combat stays alive and evolving; at `100%`, full procedural dark variation.
+   - *Pitch-to-Angle Coupling:* Higher arpeggiated notes fan slightly tighter/higher-velocity along Aoi's aim cone, creating readable sweeping bullet/slash melodies!
+3. **TB-303 Accent & Slide Steps:**
+   - **Accent:** Triggered on Euclidean primary pulses or player On-Beat taps — boosts filter resonance + stroke width (+150%) and converts that shot into a **Critical Shield-Crack pulse**.
+   - **Slide (Portamento):** Glides pitch smoothly into the next step — visually and mechanically links two consecutive shots into a **continuous sweeping Bézier arc** that slices targets between both vectors!
 
-### Master BPM Clock & Harmonic Synergy
+### Deterministic Parameter-to-Physics Mapping (With Two-Sided Trade-Offs)
 
-The combat simulation operates under a global rhythmic transport running between **120 and 145 BPM** depending on the district or active track:
+Every knob balances a gain against a tangible combat cost, bounded by two hardware resources shown diegetically on Aoi's hip rig: **Voice Heat** (thermal overload) and **Rack Polyphony / Headroom** (total simultaneous FX & pulse budget).
 
-- **Quantization Windows:** Triggering active abilities on musical subdivisions (sixteenth notes, eighth triplets, quarter notes) grants an **On-Beat Resonance Multiplier** (up to **1.5× damage**, zero energy cost penalty, increased stroke width).
-- **Crowd Resonance Meter:** Chaining quantized attacks without rhythmic drift charges the venue's Resonance Meter. At 100%, Aoi can trigger **Drop Overload**, dropping game time into **50% slow-motion** while the audio DSP runs uninterrupted at full speed, giving full improvisational control over devastating vector patch combos.
+| Synthesis Parameter | Audio DSP Function | Gameplay / Physics Translation | Trade-Off / Cost | Visual Vector Manifestation |
+| :--- | :--- | :--- | :--- | :--- |
+| **Waveform: Sine** | Pure fundamental | High radial knockback, blunt omnidirectional shockwaves | Low armor penetration | Smooth circular expansion rings, uniform line weight |
+| **Waveform: Sawtooth** | Rich odd + even harmonics | High armor penetration, directional slashes, bleed/DoT | Narrower AoE, low knockback | Jagged chevron arrays, razor-sharp offset splines |
+| **Waveform: Square / PWM** | Hollow odd harmonics, variable duty | Wide barrier projection, structural shield crushing | Higher Rack Headroom draw | Thick rectangular beam sweeps, pulse-width line widening |
+| **Waveform: Noise** | Flat Gaussian spectrum | Wide-angle scatter, chip damage, shield suppression | Cannot benefit from Harmonic Lock | Dispersed stippled vector points, jittering fragments |
+| **Filter Cutoff (Hz)** | Frequency thresholding | **High:** fast, long-range, thin beam.<br>**Low:** short, slow, wide poise-breaking wave. | Range/speed vs. width/stagger | Path length extension vs. broad low-frequency waveband |
+| **Filter Resonance (Q)** | Narrow-band peak at cutoff | Higher crit multiplier & armor shred | Narrows sweet-spot hitbox & builds **Voice Heat** (100% = 2s fuse cooldown unless vented by Slot 4 Parry/Duck) | Bright caustic edge glow, micro-jitter along Bézier normals |
+| **Envelope: Attack** | Time to peak amplitude | **Fast:** snappy low-damage combo.<br>**Slow:** heavy charge stance with huge damage multiplier. | DPS agility vs. wind-up commitment | Converging targeting reticles, intensifying focal lines |
+| **Envelope: Decay / Sustain** | Falloff & held amplitude | Hitbox persistence & continuous channel ticks | Sustains continuous Rack Polyphony drain | Lingering interior cross-hatching, sustained stroke width |
+| **Envelope: Release** | Post-release tail | Trailing echo traps & lingering hazard zones | Occupies active voice slots until tail decays | Trailing ghost paths dissolving into background geometry |
+| **LFO: Rate & Depth** | Periodic modulation | Oscillates hitbox scale, pulsing waves, serpentine trajectories | Harder precision aiming at high depth | Serpentine sinusoidal paths, pulsing stroke weight |
+| **Euclidean `E(k,n)` / Arp** | Algorithmic pulse & pitch sequencing | Burst cadence, syncopation, accent crits, slide sweep arcs | Higher `k` lowers single-hit stagger & raises Polyphony | Rhythmic fanned waveform beams + connected slide ribbons |
+| **FX: Tape Delay** | Feedback delay buffer | Spawns phantom vector duplicates repeating attacks with decaying damage | Consumes Rack Polyphony budget | Translucent afterimages trailing original stroke |
+| **FX: Granular Freeze** | Micro-loop playback | Freezes enemies in time-dilation fields; solidifies planar Phase-Bridges | High Polyphony + cooldown window | Crystalline polygon fragmentation of surrounding vectors |
+| **FX: Bitcrusher / Overdrive** | Sample reduction & clipping | Destroys enemy armor ratings, induces heavy stagger | Accelerates **Voice Heat** buildup | Scanline jitter, vertex discretization, erratic stroke noise |
+
+### Two-Layer Synth Workbench UX (Accessibility + Deep Mastery)
+1. **Macro Mode (Default):** Clean 3-knob hardware faceplate per slot (**Edge**, **Reach**, **Tail**) + **Groove Preset** (`Tight`, `Acid 303`, `Euclidean Swarm`, `Hypnotic Turing`) + collectible **Starter Cartridges** found/traded across Berlin. Zero synthesis prerequisite to feel awesome.
+2. **Eurorack Patch Bay (Expandable Toggle):** Unlocks full raw control over oscillators, Hz/Q/ms, LFO matrix, Euclidean `(k, n, rot)`, Turing Machine mutation %, Accent/Slide patterns, and `.patch.ron` import/export.
+3. **Live Soundcheck Arena:** The Workbench opens as a diegetic split-screen overlay right inside the Studio Hub with an **active holographic target dummy** next to Aoi — turning any knob or MIDI CC encoder immediately fires test pulses showing live DPS, Voice Heat, hitbox geometry, and waveform traces.
+4. **In-Combat Rack Banks:** Players carry **2–3 quick-swap Patch Cartridges** and a live **Master Cutoff / Overdrive Macro Wheel** usable mid-combat without pausing.
+
+### Master BPM Clock, Rhythm Feel & Half-Time Drop
+
+Combat runs under a global musical transport (**120–145 BPM** per district):
+
+- **Zero Input Delay (*Hi-Fi Rush* Rule):** Every attack, dash, and parry executes on **frame 1** of input. Never stall player actions waiting for the next musical tick.
+- **Slot-Specific On-Beat Windows:** Hitting each slot's rhythmic sweet spot grants an **On-Beat Resonance Multiplier** (up to **1.5× damage**, **40% energy/heat relief**, boosted stroke width, and automatic Accent pulse).
+- **Crowd Resonance & Half-Time Drop:** Chaining on-beat hits and Harmonic Locks fills the venue's Resonance Meter. At 100%, triggering **Drop Overload** shifts the music into a massive **Half-Time Drop** — **enemies and projectiles slow to 50%** (locked to the half-time drums) while **Aoi remains at 100% speed** with instant cartridge morphing, zero Voice Heat, and amplified waveform trails. Everything stays mathematically phase-locked to the master BPM.
 
 ---
 
-## 5. Enemy Archetypes (Baseline Roster)
+## 6. Enemy Acoustic Counterplay Roster
 
-See [docs/art-bible.md](art-bible.md) for full silhouette, color, and vector sheet specifications.
+Enemies function as readable **acoustic puzzles** that organically teach synthesis mechanics:
 
-1. **Ground Hum (Acts I–II):** Low-profile hovering cast-iron electrical transformer drone with exposed copper inductor coils. Emits pulsing concentric amber (`#FF9E2C`) sine-wave rings creating radial kinetic knockback zones across the ground plane.
-2. **Static Glitch (Acts I–IV):** Unstable, erratic humanoid silhouette made of horizontally jittering scanline slices and triangular noise shards (`#FF2A85`). Teleports instantaneously between discrete vector coordinates on sixteenth-note musical ticks.
-3. **Club Bouncer / Sub-Golem (Acts III–V):** 9-foot-tall brutalist golem built from reinforced concrete bunker chunks and dual 18-inch front-loaded sub-bass speaker cabinets. Projects wide opaque cyan (`#00F5D4`) square-wave barrier shields that absorb attacks unless staggered by overdriven low-frequency square hits.
+### Act I Demo Roster (4 Archetypes + 1 Boss)
+1. **Ground Hum (Sine / Spacing):** Hovering cast-iron radiator-transformer drone emitting concentric `#FF9E2C` sine knockback rings on quarter-note beats. *Teaches tempo-synced dashing & spacing.*
+2. **Static Glitch (Noise / Tracking):** Horizontally jittering `#FF2A85` CRT-scanline humanoid teleporting on 8th/16th ticks. *Teaches high-cutoff `LEAD/ARP` Euclidean bursts & slide sweeps.*
+3. **Noise-Gate Turret (Threshold / Charge):** Brutalist acoustic emitter sealed behind a dynamic gate that ignores weak chip hits until struck above a dB/Attack threshold. *Teaches slow-Attack charge strikes or accented `SUB` breakers.*
+4. **Club Bouncer / Sub-Golem (Square / Shielded — Act I Elite & Acts III–V):** 9-foot concrete bunker golem with dual 18-inch chest subwoofers projecting opaque `#00F5D4` square-wave shields. *Teaches Overdrive/Square shield breaking & Slot 4 telegraph parries.*
+5. **Act I Boss — The Eviction Transformer:** Multi-phase alley industrial transformer substation pulsing Phrygian bass grids, summoning Ground Hums, and cycling overload barriers.
+
+### Campaign Expansion Archetypes (Acts II–IV)
+- *Act II:* **Tape Echo Stalker** (delayed shadow clones), **Hi-Pass Drone** (immune to low-frequency sub strikes).
+- *Act III:* **Compressor Sentinel** (clamps sustained burst DPS — countered by tight low-sustain percussive transients).
+- *Act IV:* **Feedback Swarmer** (multiplies when hit by wet Reverb/Delay — demands dry tight patches), **Phase Canceller** (inverts Pad fields — countered by FM/Noise).
 
 ---
 
-## 6. Hardware MIDI & Shareable Patch Ecosystem
+## 7. Hardware MIDI & Shareable Patch Ecosystem
 
-- **Live Performance Mode:** Players can map physical USB or 5-pin DIN MIDI keyboards, drum pads, or rotary encoders to weapon slots and synth parameters.
-- **Studio Automation:** In safe-house studio hubs, MIDI CC knobs map directly to filter cutoff, envelope decay, and effect wet/dry mixes.
-- **Shareable Patch Cartridges (`.patch.ron`):** Human-readable RON files exportable and shareable via base64 clipboard strings or dynamic runtime loading (full schema in [docs/architecture.md](docs/architecture.md)).
+- **Live Performance Mode:** Map USB or 5-pin DIN MIDI keyboards, drum pads, or rotary encoders to weapon slots, Rack Banks, and macro filter/overdrive controls.
+- **Studio Automation:** MIDI CC knobs map directly to Workbench parameters in real time against the Soundcheck Dummy.
+- **Shareable Patch Cartridges (`.patch.ron`):** Human-readable RON files exportable via base64 clipboard strings (full schema in [docs/architecture.md](architecture.md)).

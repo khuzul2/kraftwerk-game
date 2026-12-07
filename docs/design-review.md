@@ -1,5 +1,6 @@
-# KINETIC PATCH — Game Designer Review, Critique & Implementation Viability Analysis
+# KRAFTWERK — Game Designer Review, Critique & Implementation Viability Analysis
 
+> **Status:** ALL 6 PROPOSALS APPROVED BY USER (2026-12-07) — Incorporated into `docs/game-design.md`, `docs/architecture.md`, `docs/art-bible.md`, and `docs/roadmap.md`, plus Dark Scale Architecture & Generative Arpeggiator/Euclidean/Turing combat firing.  
 > **Reviewer Persona:** Lead Game Designer (`Neon (Extra High)` lens) + Principal Engine Advisor (`Carbon (High)` technical audit)  
 > **Reviewed Baseline:** [docs/game-design.md](game-design.md), [docs/architecture.md](architecture.md), [docs/art-bible.md](art-bible.md), [docs/roadmap.md](roadmap.md), and canonical concept art in `assets/concept_refs/`
 
@@ -7,7 +8,7 @@
 
 ## 1. Executive Summary of the Concept
 
-*KINETIC PATCH* pitches a **2.5D procedural vector synth action-RPG in Rust** following **Aoi Takahashi**, a 20-year-old Japanese electronic music producer arriving in Berlin with a pocket synthesizer. Its signature hook — **"Patch-to-Power"** — fuses real-time software synthesis (`cpal` + `fundsp`) with combat mechanics and GPU vector rendering (`wgpu` + `vello`):
+*KRAFTWERK* pitches a **2.5D procedural vector synth action-RPG in Rust** following **Aoi Takahashi**, a 20-year-old Japanese electronic music producer arriving in Berlin with a pocket synthesizer. Its signature hook — **"Patch-to-Power"** — fuses real-time software synthesis (`cpal` + `fundsp`) with combat mechanics and GPU vector rendering (`wgpu` + `vello`):
 
 - **Four hardware weapon slots** (`SUB/BASS`, `LEAD/ARP`, `PAD/TEXTURE`, `PERC/TRIGGER`) act as live synth voices.
 - **Synth parameters deterministically control combat physics** (waveforms choose attack archetype, cutoff governs reach/velocity, resonance controls crit/overload, envelopes govern wind-up/persistence/trails, FX add delay clones, freeze fields, or armor shred).

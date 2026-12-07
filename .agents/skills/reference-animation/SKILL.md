@@ -1,7 +1,7 @@
 ---
 name: reference-animation
 description: >-
-  Mandatory 4-stage Reference-Driven Agentic Animation Workflow for KINETIC PATCH.
+  Mandatory 4-stage Reference-Driven Agentic Animation Workflow for KRAFTWERK.
   Use before implementing or refining any character action, traversal cycle,
   combat combo, enemy telegraph, or cutscene motion in crates/anim_rig.
 ---
@@ -22,7 +22,7 @@ Break down the reference into concrete quantitative notes before coding:
 - **Timing & Spacing:** Anticipation frames, active contact frames, smear frames, hit-stop holds, recovery windows, and easing curves (mapped to 120 Hz ticks / BPM subdivisions).
 - **Weight & Center of Mass:** Hip/pelvis arcs, foot-plant lock windows, shoulder-to-hip counter-rotation, impact recoil transfer.
 - **Secondary Motion & Follow-Through:** Phase delay, arc overlap, and spring damping for Aoi's 3 hair chains, oversized MA-1 jacket, headphone cable, and 2 hip synth patch cords.
-- **Staging & Silhouette Clarity:** Line-of-action curvature and unambiguous readability at the 30° tilted 2.5D camera angle.
+- **Staging & Silhouette Clarity:** Line-of-action curvature and unambiguous readability at the 2:1 isometric / 30° axonometric camera angle.
 
 ## Stage 3 — Procedural Rig Translation (`workhorse` in `crates/anim_rig`)
 

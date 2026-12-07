@@ -1,13 +1,13 @@
 ---
 name: team-orchestration
 description: >-
-  Multi-model studio delegation playbook for KINETIC PATCH. Use when breaking
+  Multi-model studio delegation playbook for KRAFTWERK. Use when breaking
   down milestones, running a /swarm or /teamwork session, spawning workers with
   specific models (Neon High, Neon Extra High, Neon Medium, Carbon High), or
   deciding when to escalate tough architecture/DSP/GPU problems to the advisor.
 ---
 
-# KINETIC PATCH — Multi-Model Studio Orchestration
+# KRAFTWERK — Multi-Model Studio Orchestration
 
 ## Roster & Exact Model Assignments
 

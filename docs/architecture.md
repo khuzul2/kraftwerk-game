@@ -1,7 +1,7 @@
-# KINETIC PATCH — Rust Technical Architecture
+# KRAFTWERK — Rust Technical Architecture
 
-> **Status:** Initial Baseline Captured from Source Doc  
-> **Source:** [Kraftwerk Game Design & Rust Technical Architecture — 2.5D Vector Synth Action-RPG](https://docs.google.com/document/d/1mxXifaIoujtocbf3TeXM-22LnQbvGpunX3txE-B0K28/edit)
+> **Status:** Updated with Locked Architectural Decisions (Rev 1.1 — Determinism Split, Fixed-Topology DSP Rack, 2:1 Isometric, SVG-Backed Vello Rigs, GPU Bloom)  
+> **Original Concept Doc:** [Kraftwerk Game Design & Rust Technical Architecture — 2.5D Vector Synth Action-RPG](https://docs.google.com/document/d/1mxXifaIoujtocbf3TeXM-22LnQbvGpunX3txE-B0K28/edit)
 
 ---
 
@@ -10,11 +10,11 @@
 | Metric | Target |
 | :--- | :--- |
 | **Target Platforms** | Standalone native desktop binaries: Windows (D3D12 / Vulkan), macOS (Metal on Apple Silicon), Linux (Vulkan) |
-| **Frame Target** | Locked **120 FPS at 3840×2160 (4K)** on mid-tier modern GPUs (GeForce RTX 3060 / Apple M2 Pro or equivalent) |
-| **Audio Latency** | **Sub-10 ms** round-trip hardware output latency using native audio backends (ASIO / WASAPI Exclusive, CoreAudio, ALSA / JACK) |
-| **Memory Budget** | **< 256 MB** total resident RAM footprint via procedural mathematical asset generation |
-| **Simulation Tick** | Deterministic **120 Hz** fixed timestep (8.33 ms per tick) |
-| **Audio Buffer** | **48,000 Hz** sample rate, **128-sample** buffer (~2.67 ms processing window) |
+| **Frame Target** | Locked **120 FPS at 3840×2160 (4K)** on mid-tier modern GPUs (RTX 3060 / RTX 4070 Laptop / Apple M2 Pro) — **8.33 ms/frame hard budget** |
+| **Audio Latency** | **~10–15 ms** default output latency on **WASAPI Shared / CoreAudio / PipeWire** (preserves Discord/OBS/system audio), with optional **sub-10 ms ASIO / WASAPI Exclusive** toggle for hardware MIDI performers |
+| **Memory Budget** | **< 256 MB** total resident RAM footprint via analytical SVG + procedural vector assets |
+| **Simulation Tick** | Deterministic **120 Hz** fixed timestep (`8.333 ms` per tick) |
+| **Audio Buffer** | **48,000 Hz** sample rate, **128-sample** DSP render quantum (`~2.67 ms` internal processing block) |
 
 ---
 
@@ -32,120 +32,114 @@
 +-------------------------------+                   +-------------------------------+
 |         engine_core           |                   |         vector_render         |
 |  120 Hz Fixed Sim (bevy_ecs)  |                   |    wgpu Compute Pipeline      |
-|  Spatial Hashing | 2.5D Math  |                   |    vello Sparse Strips GPU    |
+|  Generative Arp/Euclid Clock  |                   |    vello SVG + Procedural     |
+|  Spatial Hash | 2:1 Iso Math  |                   |    wgpu Emissive Bloom Pass   |
 +---------------+---------------+                   +---------------+---------------+
                 |                                                   ^
-                | (Audio Triggers & Params)                         | (RenderSnapshot)
+                | (SPSC Note/Accent/Slide/Param Cmds)               | (RenderSnapshot)
                 v                                                   |
 +-------------------------------+                   +---------------+---------------+
 |           synth_dsp           |                   |           anim_rig            |
-|  cpal Real-Time Audio (48kHz) |                   |  Procedural IK & Verlet       |
-|  fundsp Graph | Lock-Free SPSC|                   |  Vector Outline Generation    |
-+---------------+---------------+                   +-------------------------------+
-                |                                                   ^
-                +=====[ TripleBuffer Audio Telemetry Frame ]========+
+|  cpal Real-Time Audio (48kHz) |                   |  2-Bone IK & Verlet Chains    |
+|  Pre-Allocated Fixed Rack     |                   |  SVG Part Deformation         |
+|  fundsp + rustfft | ZeroAlloc |                   +-------------------------------+
++---------------+---------------+                                   ^
+                |                                                   |
+                +=====[ TripleBuffer Visual Telemetry ONLY ]========+
+                      (Waveform Ring + FFT Magnitudes -> Visuals ONLY!)
 ```
 
 ### Crate Responsibilities
 
 | Crate | Key Dependencies | Responsibilities |
 | :--- | :--- | :--- |
-| **`crates/engine_core`** | `bevy_ecs`, `glam`, `kurbo` | Deterministic 120 Hz fixed-timestep simulation runner; standalone `bevy_ecs` (stripped of default Bevy rendering/windowing plugins); uniform 2.5D spatial hash grid; core math primitives; fixed float routines and isolated state buffers for replay verification and rollback stability. |
-| **`crates/synth_dsp`** | `cpal`, `fundsp`, `rustfft`, `rtrb`, `triple_buffer` | Real-time software synthesizer graph on dedicated OS audio thread; composable DSP nodes via `fundsp`; SIMD-accelerated FFT analyzers via `rustfft`. **Strict Zero-Allocation Policy:** all voice allocators, delay buffers, and sample tables pre-allocated at startup. |
-| **`crates/vector_render`** | `vello`, `wgpu`, `kurbo`, `rayon`, `egui` | GPU compute-driven analytical vector rasterizer; transforms 2.5D world geometry to 2D `kurbo::BezPath` curves; GPU stroke expansion & closed-contour polygon conversion; depth-sorting; post-process vector distortion shaders; vector-styled `egui` Synth Workbench skin; headless `asset_preview` offscreen renderer binary. |
-| **`crates/anim_rig`** | `glam`, `kurbo` | Analytical 2-bone inverse kinematics (IK) for limbs; multi-segment Verlet integration chains with spring dampers for secondary motion (hair, jacket, headphone wires, patch cables); foot-locking constraints; deterministic frame-independent hit-stop state tracking. |
-| **`crates/game_data`** | `serde`, `ron` | Strongly typed schemas & serialization pipelines: procedural Berlin architecture grammars, synthesizer module definitions, `.patch.ron` cartridge format, animation timing metadata, and combat balance tables. |
-| **`crates/app_runner`** | `winit`, `gilrs`, `midir`, `puffin`, `wgpu-profiler` | Platform entry point, OS window management, gamepad (`gilrs`) & USB/DIN MIDI (`midir`) I/O threads, and live CPU/GPU profiling instrumentation. |
+| **`crates/engine_core`** | `bevy_ecs`, `glam`, `kurbo` | Deterministic `120 Hz` fixed-timestep simulation runner; standalone `bevy_ecs`; Master BPM transport & Dark Scale quantizer; deterministic **Euclidean (`Bjorklund`), Arpeggiator, Turing Machine, and Accent/Slide** trigger engine; deterministic Patch-to-Physics stat/hitbox evaluation; Voice Heat & Rack Polyphony tracking; uniform 2D/2.5D spatial hash grid. |
+| **`crates/synth_dsp`** | `cpal`, `fundsp`, `rustfft`, `rtrb`, `triple_buffer` | Hard real-time audio engine on dedicated `cpal` thread. **Pre-allocated fixed-topology polyphonic voice rack** (4 combat slots + backing stems + perceptual mastering/sidechain bus). Lock-free SPSC command ingestion (`rtrb`), per-sample smoothed parameter modulation (zero clicks/zipper noise), SIMD FFT via `rustfft`, and wait-free `triple_buffer` telemetry output. **Strict Zero-Allocation Policy.** |
+| **`crates/vector_render`** | `vello`, `vello_svg` / `usvg`, `wgpu`, `kurbo`, `rayon`, `egui` | GPU compute analytical vector rasterizer (`vello` + `wgpu`). **2:1 Isometric** camera projection; static chunked `vello::Scene` caching for Berlin architecture; dynamic SVG-rig + procedural `kurbo::BezPath` waveform/VFX emission; 64-bit radix depth sorting; dedicated `wgpu` screen-space emissive bloom pass; vector-styled `egui` Synth Workbench UI; headless `asset_preview` offscreen PNG binary. |
+| **`crates/anim_rig`** | `glam`, `kurbo` | Analytical 2-bone inverse kinematics (IK) for limbs; multi-segment Verlet spring-damper chains (Aoi's 3 hair chains, MA-1 jacket, headphone cable, 2 synth patch cords); foot-locking constraints; bone-driven transforms for layered SVG vector parts; deterministic hit-stop state tracking. |
+| **`crates/game_data`** | `serde`, `ron`, `base64` | Strongly typed schemas & serialization: `.patch.ron` cartridges (including Euclidean/Arp/Turing params & base64 clipboard codec), Dark Scale definitions, procedural Berlin district grammars, animation timing metadata, and enemy/combat balance tables. |
+| **`crates/app_runner`** | `winit`, `gilrs`, `midir`, `puffin`, `wgpu-profiler` | Platform entry point, window/swapchain lifecycle, gamepad (`gilrs`) & USB/DIN MIDI (`midir`) I/O threads, audio backend selection (Shared vs. Exclusive/ASIO), and live CPU/GPU frame profiling. |
 
 ---
 
-## 3. Threading & Lock-Free Data Flow
+## 3. Threading & Determinism Split (ADR-001 & ADR-002 Locked)
 
 ```text
-[ Input Thread / MIDI ]
+[ Input / Gamepad / MIDI Thread ]
           |
-          | SPSC Queue (rtrb)
           v
-[ Audio Thread (cpal @ 48kHz) ]
+[ Fixed Sim Thread (120 Hz — 100% DETERMINISTIC) ]
+          |--- Steps BPM Clock, Euclidean/Arp/Turing Sequencer, Dark Scale Quantizer
+          |--- Evaluates Hitboxes, Damage, Voice Heat, Polyphony purely from .patch.ron + Sim State
+          |--- Steps 2-bone IK & Verlet Chains -> Publishes RenderSnapshot
           |
-          | Lock-free synthesis (fundsp)
-          | Render 128 samples (~2.67ms)
-          |
-          +---> [ TripleBuffer ] ---> (Telemetry: FFT Magnitudes + Waveform Ring)
-                                                |
-[ Fixed Sim Thread (120Hz) ] <------------------+
-          |
-          | Read Telemetry -> Deform Hitboxes -> Step Verlet -> ECS Update
-          | Produce RenderSnapshot
+          +--- SPSC Queue (rtrb): NoteOn/Off, Pitch, Accent, Slide, Smoothed Param Targets
           v
-[ Render Thread (wgpu/vello @ VSync) ]
+[ Audio Real-Time Thread (cpal @ 48 kHz, 128-sample blocks) ]
+          |--- Pre-allocated Fixed Rack (Zero alloc, zero mutex, zero panic)
+          |--- Perceptual Mastering Bus + Sidechain Ducking
+          +--- TripleBuffer (Visual Telemetry: Waveform Ring + 64-band FFT)
           |
-          | Consume RenderSnapshot -> Dynamic Bezier Construction -> Dispatch Compute
           v
-[ GPU Frame Presentation (Swapchain) ]
+[ Render Thread (wgpu / vello @ VSync / 120 FPS) ]
+          |--- Combines RenderSnapshot (Sim) + Latest Visual Telemetry (Audio)
+          |--- Reuses Cached Static Env Scenes + Parallel Dynamic Bezier Build (rayon)
+          |--- Dispatches vello Compute -> wgpu Emissive Bloom Post-Process -> Swapchain
 ```
 
-### Thread Contracts
+### Key Architectural Guarantees
 
-1. **Audio Real-Time Thread (`cpal` callback):**
-   - Runs at maximum OS scheduler priority with hard real-time guarantees.
-   - **Zero Heap Allocations:** No `malloc`, `free`, `Box::new`, `Vec::push` reallocations, or formatting allocations.
-   - **Zero Mutex Contention:** Receives commands solely through lock-free SPSC ring buffers (`rtrb`).
-   - **Buffer Target:** 48,000 Hz sample rate, 128-sample blocks (~2.67 ms window).
-   - **Telemetry Output:** Writes instantaneous time-domain waveform windows and FFT frequency buckets into a wait-free `triple_buffer`.
-2. **Fixed-Timestep Simulation Thread (`120 Hz`):**
-   - Consumes buffered input/MIDI events and steps the world in deterministic 8.33 ms slices.
-   - Reads latest telemetry snapshot from `triple_buffer` without stalling the audio thread.
-   - Dynamically scales entity collision shapes and combat stats from active audio frequency amplitudes & patch parameters.
-   - Solves 2-bone analytic IK targets and steps Verlet secondary physics chains.
-   - Publishes an immutable, thread-safe `RenderSnapshot` struct.
-3. **GPU Render Thread (`wgpu` + `vello`):**
-   - Consumes the latest `RenderSnapshot` during presentation.
-   - Projects 3D simulation coordinates through the active `Projection25D` model into screen-space `kurbo::BezPath` primitives.
-   - Applies dynamic normal displacement to strokes using audio waveform telemetry.
-   - Parallelizes CPU path generation across cores via `rayon`.
-   - Encodes and submits compute command buffers to the GPU via `vello` for anti-aliased path rasterization.
+1. **ADR-001 (Fixed-Topology Pre-Allocated DSP Rack):**
+   - Instead of dynamically allocating or rewiring arbitrary `fundsp` node graphs on the `cpal` thread, each of the 4 Portable Rack slots owns a **pre-allocated voice pool** (e.g., 8 voices/slot) with a fixed, supersonic signal chain:
+     `Dual Osc / FM / Noise / Granular Selector -> 4-Pole Ladder Filter -> Amp/Filter ADSR -> LFO Mod Matrix -> Switchable FX Bus (Overdrive/Bitcrush -> BBD Delay -> Freeze Reverb) -> Slot Sidechain/Gain -> Master Perceptual Limiter`.
+   - Switching waveforms, engines, or presets updates lock-free smoothed parameters or selects pre-allocated DSP branches with **zero heap allocations and zero audio clicks**.
+2. **ADR-002 (Strict Sim-vs-Visual Determinism Split):**
+   - `engine_core` **NEVER** reads `triple_buffer` audio telemetry for gameplay physics, hitboxes, or damage. Hardware audio clock jitter cannot contaminate simulation determinism or replay verification.
+   - `vector_render` reads both `RenderSnapshot` and `triple_buffer` audio telemetry to drive **visual-only** waveform spline displacement, emissive intensity, wet-floor bass ripples, and architectural equalizer columns.
 
 ---
 
-## 4. 2.5D Vector Rendering Pipeline
+## 4. 2:1 Isometric Vector Rendering Pipeline (ADR-003 Locked)
 
-### Projection Interface
+### Projection Model (Standardized to Concept Art `05` & `06`)
 
-The engine abstracts 2.5D projection behind a trait supporting runtime blending between projection modes:
+Standardized on **2:1 Isometric / 30° Axonometric Orthographic** projection (replacing the earlier hybrid Cavalier oblique spec so characters, enemies, and Berlin street corners share one unified geometric space):
 
 ```rust
 pub trait Projection25D {
-    /// Projects a 3D simulation coordinate into a 2D screen-space coordinate with depth factor.
+    /// Projects a 3D world coordinate (x, y ground plane, z height) into 2D screen space + sort depth.
     fn project(&self, world_pos: glam::Vec3, viewport: glam::Vec2) -> glam::Vec3;
-    /// Returns the perspective scale factor applied to stroke widths at a given depth.
-    fn stroke_scale(&self, z_depth: f32) -> f32;
+    /// Returns stroke scale factor for depth attenuation (constant for pure ortho; attenuated for far parallax).
+    fn stroke_scale(&self, depth_layer: f32) -> f32;
 }
 ```
 
-- **Hybrid RPG Tilt:** True parallel horizontal ground planes with a **30° isometric pitch**, providing crisp readability for circular ground-plane audio hitboxes.
-- **Oblique Extrusion (Cavalier/Cabinet):** Projects vertical surfaces of Berlin brutalist architecture upwards and backwards at fixed angles (**45° extrusion angle, 0.5 depth factor**), allowing building facades to function as vertical graphic equalizer visualizers.
+- **Playable World (`z_layer = 0`):** True 2:1 isometric axes (`screen_x = (x - y) * cos(30°)`, `screen_y = (x + y) * sin(30°) - z`). Circular ground-plane sine shockwaves project cleanly as exact 2:1 ellipses.
+- **Far Parallax (`z_layer = far`):** Distant Berlin skyline silhouettes (Fernsehturm, gasometers, cranes) scrolling at reduced parallax factors with attenuated hairline strokes.
+
+### Hybrid Vector Asset Pipeline (Still Zero Raster!)
+- **SVG-Backed Analytical Rigs & Architectural Kits:** Expressive character parts (Aoi's head, 5 expression overlays, torso, limbs, sneakers, hip synth) and modular Berlin Altbau/Späti/Bunker architectural tiles are authored as clean, layered **SVG vector paths** loaded via `usvg` / `vello_svg` into `kurbo::BezPath` buffers at startup and transformed/deformed live by `anim_rig`.
+- **Pure Procedural `kurbo` Geometry:** Live oscilloscope waveform attacks, TB-303 slide arcs, sub-bass floor grids, Static Glitch scanline slices, Verlet hair/cables, equalizer columns, and diegetic HUD meters are constructed procedurally in Rust every frame.
+- **Static Scene Caching + `wgpu` Emissive Bloom:**
+  - Static environment tiles are encoded into cached `vello::Scene` fragments (only rebuilt on camera chunk streaming or reactive equalizer strip updates).
+  - Instead of tripling every neon vector path as a `3.0×` translucent vector bloom stroke (which multiplies `vello` tile overdraw at 4K), emissive audio geometry renders to a secondary half-resolution emissive target and composites via a fast **`wgpu` separable Kawase/Gaussian bloom shader**!
 
 ### Deterministic 64-Bit Depth Sorting Key
 
-Primitives are radix-sorted without a floating-point depth buffer or depth-prepass using an unsigned 64-bit key:
-
 ```text
 +------------------+-----------------------+-----------------------+
-| RenderLayer (8b) | DepthQuantizedZ (32b) | SubOrderInLayer (24b) |
+| RenderLayer (8b) | DepthQuantizedY (32b) | SubOrderInLayer (24b) |
 +------------------+-----------------------+-----------------------+
 ```
 
-- **`RenderLayer` (8 bits):** Background architecture, dynamic shadows, primary actors, attack vectors, UI overlays.
-- **`DepthQuantizedZ` (32 bits):** Normalized floating-point Z-depth quantized to an ordered `u32`.
-- **`SubOrderInLayer` (24 bits):** Deterministic submission tie-breaker assigned during ECS iteration.
+- **`RenderLayer` (8 bits):** Far skyline, ground tiles & wet puddles, ground shockwaves, shadows, actors/props/walls (Y-sorted), foreground waveform VFX, diegetic HUD/UI.
+- **`DepthQuantizedY` (32 bits):** Isometric screen-depth (`world.x + world.y`, quantized to `u32`) for exact painter's-order occlusion.
+- **`SubOrderInLayer` (24 bits):** Deterministic tie-breaker from ECS entity/part order.
 
-### Live Waveform Geometry Deformation
-
-Attack vectors, shockwaves, and diegetic rig accents sample the lock-free audio telemetry buffer directly to displace curve vertices along path normals:
+### Live Waveform Slash & TB-303 Slide Geometry
 
 ```rust
-use kurbo::{BezPath, PathEl, Point, Vec2};
+use kurbo::{BezPath, Point, Vec2};
 
 pub fn construct_waveform_slash(
     origin: Point,
@@ -160,85 +154,70 @@ pub fn construct_waveform_slash(
     }
 
     let delta = target - origin;
-    let length = delta.hypot();
+    let length = delta.hypot().max(1e-6);
     let normal = Vec2::new(-delta.y, delta.x) / length;
 
     path.move_to(origin);
-
     for i in 1..segment_count {
         let t = i as f64 / (segment_count - 1) as f64;
         let base_point = origin + delta * t;
-        let displacement = samples[i] as f64 * amplitude_scale;
-        let displaced_point = base_point + normal * displacement;
-
-        // Construct smooth curve segments between displaced audio points
-        path.line_to(displaced_point);
+        // Taper displacement to zero at endpoints for clean emitter/impact anchoring
+        let env = (t * std::f64::consts::PI).sin();
+        let displacement = samples[i] as f64 * amplitude_scale * env;
+        path.line_to(base_point + normal * displacement);
     }
-
     path
 }
 ```
 
-### Variable-Width Ink & Cel-Shading
-
-Vector lines are converted into closed polygon contours prior to `vello` submission. Lineweights scale dynamically via:
-
-- **Taper Functions:** Quadratic velocity decay at curve endpoints for manga ink quality.
-- **Audio Transients:** High-energy percussion impulses widen stroke bounds up to **300%** for 2–3 frames.
-- **Depth Attenuation:** Predictable Z-distance falloff preventing visual clutter in dense scenes.
-
-### Offscreen Headless Preview Harness (Agent Support Requirement)
-
-To support automated visual diffing and animation strip verification by coding agents:
+### Offscreen Headless Preview Harness (Built in Milestone 1)
 
 ```bash
-# Single asset / lighting / camera snapshot
+# Single asset / lighting / isometric camera snapshot
 cargo run -p vector_render --bin asset_preview -- --asset <id> --out preview.png
 
 # Multi-frame animation contact sheet
 cargo run -p vector_render --bin asset_preview -- --asset <id> --anim <state> --frames 24 --out anim_strip.png
+
+# 4K / 120 FPS synthetic stress benchmark
+cargo run -p vector_render --release --bin perf_bench -- --res 3840x2160 --paths 5000
 ```
 
 ---
 
-## 5. Hardware MIDI & Patch Cartridge Schema
+## 5. Hardware MIDI & Patch Cartridge Schema (`.patch.ron`)
 
-### Hardware MIDI (`midir`)
-
-- Runs on a dedicated input thread polling connected USB and 5-pin DIN MIDI interfaces.
-- **Live Performance Mode:** Maps MIDI note triggers / drum pads / rotary encoders directly to the 4 Portable Rack weapon slots and real-time synth controls.
-- **Studio Automation:** Maps MIDI CC knobs directly to filter cutoff, envelope decay, and effect wet/dry mixes in the safe-house Synth Workbench.
-
-### Shareable Patch Cartridges (`.patch.ron`)
-
-Stored as human-readable RON files, exportable/shareable via base64 clipboard strings, and hot-loadable at runtime:
+Patch cartridges serialize both DSP synthesis settings and generative combat sequencer rules, shareable as RON files or base64 clipboard strings:
 
 ```ron
 (
     patch_name: "Acid_Spree_Slicer_V2",
     author: "Aoi_303",
     slot_type: LeadArp,
+    sequencer: (
+        euclidean: ( pulses: 5, steps: 16, rotation: 0 ),
+        arp_mode: PedalRoot,
+        turing_mutate: 0.25,
+        accent_mask: 0b1000_1001_0010_0100,
+        slide_mask:  0b0010_0000_0100_0010,
+        scale_override: None, // Inherits district Dark Scale (e.g. Hirajoshi / Phrygian)
+    ),
     engine: Subtractive(
         osc1: ( waveform: Sawtooth, detune_cents: -7.0, phase_reset: true ),
         osc2: ( waveform: Square(pulse_width: 0.35), detune_cents: 7.0, phase_reset: false ),
         filter: (
             filter_type: LadderLowPass4Pole,
             cutoff_hz: 1850.0,
-            resonance_q: 0.88,
+            resonance_q: 0.72,
             key_tracking: 0.5,
         ),
         envelope: ( attack_ms: 2.0, decay_ms: 180.0, sustain_level: 0.2, release_ms: 45.0 ),
         fx_chain: [
-            DiodeClipper(drive_db: 14.5),
+            DiodeClipper(drive_db: 12.0),
             StereoPingPongDelay(time_ms: 214.28, feedback: 0.45, mix: 0.3)
         ]
     ),
-    physics_profile: (
-        damage_type: SlashingPiercing,
-        base_knockback: 12.0,
-        crit_multiplier: 2.4,
-        vector_stroke_weight: 3.5,
-        color_palette: (stroke: "#00FFCC", glow: "#007755")
-    )
+    visual_palette: (stroke: "#00F5D4", emissive: "#007755")
 )
 ```
+*(Note: Combat stats such as damage type, range, width, knockback, crit multiplier, Voice Heat cost, and Rack Polyphony weight are derived deterministically at load/edit time by `engine_core`'s Patch-to-Physics compiler so players cannot tamper with `.patch.ron` files to cheat stats.)*
