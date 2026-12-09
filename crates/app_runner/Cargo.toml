@@ -3,6 +3,10 @@ name = "app_runner"
 version.workspace = true
 edition.workspace = true
 
+[[bin]]
+name = "kraftwerk"
+path = "src/main.rs"
+
 [dependencies]
 game_data.workspace = true
 engine_core.workspace = true
