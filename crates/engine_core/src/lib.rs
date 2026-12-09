@@ -1,32 +1,39 @@
 //! KRAFTWERK deterministic 120 Hz simulation engine.
 
 pub mod audio_cmd;
+pub mod beat_engine;
 pub mod clock;
 pub mod physics_compiler;
 pub mod sequencer;
 pub mod world;
 
 pub use audio_cmd::{AudioCommand, SfxKind};
+pub use beat_engine::{BeatEngine, BeatModifiers, BeatPulseEvents};
 pub use clock::{BeatQuality, MasterClock, SIM_DT, SIM_DT_F64, SIM_HZ};
 pub use physics_compiler::CompiledPatchStats;
 pub use sequencer::{bjorklund, mask_step, SequencerEvent, SlotSequencer, TuringRegister};
 pub use world::{
-    AttackSnapshot, ClockSnapshot, EnemySnapshot, FloatingTextSnapshot, GameWorld, HazardKind,
-    HazardSnapshot, PadFieldSnapshot, PickupSnapshot, PlayerSnapshot, RenderSnapshot, SimInput,
-    SlideRibbonSnapshot, SlotHudSnapshot, SoundcheckTelemetry,
+    ArenaObstacle, AttackSnapshot, ClockSnapshot, EnemySnapshot, FloatingTextSnapshot, GameWorld,
+    HazardKind, HazardSnapshot, ObstacleKind, PadFieldSnapshot, PhaseTetherSnapshot, PickupKind,
+    PickupSnapshot, PlayerSnapshot, RailSurgeSnapshot, RenderSnapshot, SimInput,
+    SlideRibbonSnapshot, SlotHudSnapshot, SoundcheckTelemetry, StageClearSummary, SupplyCrate,
+    SupplyDropKind, UpgradeKind, VisualEvent, VoltagePylon,
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use game_data::{Act1ZoneId, EnemyKind, PatchCartridge, SynthEngine};
+    use game_data::{
+        Act1ZoneId, AoiPaletteId, BeatGrooveTier, BeatPattern, DarkScale, DrumInstrument,
+        EnemyKind, PatchCartridge, PianoRollPattern, PianoRollStep, SaveProfile, SoundcheckMode,
+        StageRank, SynthEngine, Waveform, WaveformKind,
+    };
     use glam::Vec2;
 
     #[test]
     fn bjorklund_euclidean_patterns_match_canonical_counts_and_steps() {
         let e38 = bjorklund(3, 8, 0);
         assert_eq!(e38.count_ones(), 3);
-        // Tresillo: steps 0, 3, 6
         assert!(mask_step(e38, 0));
         assert!(!mask_step(e38, 1));
         assert!(!mask_step(e38, 2));
@@ -48,10 +55,9 @@ mod tests {
     }
 
     #[test]
-    fn compiled_patch_stats_enforce_two_sided_tradeoffs() {
+    fn compiled_patch_stats_enforce_two_sided_tradeoffs_and_act1_no_fx() {
         let base = PatchCartridge::starter_cartridges().remove(1);
 
-        // Cutoff trade-off: high cutoff = longer/faster/narrower; low cutoff = wider/higher poise
         let mut high_cut = base.clone();
         let mut low_cut = base.clone();
         let SynthEngine::Subtractive { filter, .. } = &mut high_cut.engine;
@@ -64,8 +70,8 @@ mod tests {
         assert!(s_high.projectile_speed > s_low.projectile_speed);
         assert!(s_high.width < s_low.width);
         assert!(s_high.poise_damage < s_low.poise_damage);
+        assert!((s_high.cutoff_hz - 4800.0).abs() < 0.01);
 
-        // Resonance Q trade-off: higher crit + shred vs higher Voice Heat
         let mut high_q = base.clone();
         let mut low_q = base.clone();
         let SynthEngine::Subtractive { filter, .. } = &mut high_q.engine;
@@ -78,7 +84,6 @@ mod tests {
         assert!(sq_high.armor_shred > sq_low.armor_shred);
         assert!(sq_high.voice_heat_per_shot > sq_low.voice_heat_per_shot);
 
-        // Slow attack vs fast attack: slow = longer windup + higher damage & threshold power
         let gate_crusher = &PatchCartridge::starter_cartridges()[6];
         let acid_slicer = &PatchCartridge::starter_cartridges()[1];
         let s_gate = CompiledPatchStats::compile(gate_crusher);
@@ -87,7 +92,6 @@ mod tests {
         assert!(s_gate.base_damage > s_acid.base_damage);
         assert!(s_gate.threshold_power > s_acid.threshold_power);
 
-        // Overdrive / Bitcrusher shield break & Voice Heat
         let breaker = &PatchCartridge::starter_cartridges()[4];
         let sub = &PatchCartridge::starter_cartridges()[0];
         let s_brk = CompiledPatchStats::compile(breaker);
@@ -95,17 +99,388 @@ mod tests {
         assert!(s_brk.shield_break_mult > s_sub.shield_break_mult);
         assert!(s_brk.voice_heat_per_shot > s_sub.voice_heat_per_shot);
 
-        // Delay echoes & polyphony cost
+        // Act I No-FX enforcement strips delay & overdrive bonuses
         let tape_echo = &PatchCartridge::starter_cartridges()[7];
-        let s_tape = CompiledPatchStats::compile(tape_echo);
-        assert!(s_tape.delay_echo_count >= 2);
-        assert!(s_tape.polyphony_cost > s_sub.polyphony_cost);
+        let s_tape_full = CompiledPatchStats::compile(tape_echo);
+        let s_tape_act1 = CompiledPatchStats::compile_act1(tape_echo);
+        assert!(s_tape_full.delay_echo_count >= 2);
+        assert_eq!(s_tape_act1.delay_echo_count, 0);
+        assert_eq!(s_tape_act1.delay_echo_ticks, 0);
+
+        // All 8 Waveform variants compile cleanly without NaN
+        for wf in WaveformKind::ALL {
+            let mut p = base.clone();
+            let SynthEngine::Subtractive { osc1, .. } = &mut p.engine;
+            osc1.waveform = wf.default_waveform();
+            let stats = CompiledPatchStats::compile_act1(&p);
+            assert!(stats.base_damage.is_finite() && stats.base_damage > 0.0);
+            assert!(stats.shield_break_mult.is_finite());
+        }
+    }
+
+    #[test]
+    fn beat_engine_fires_unlocked_drums_and_scales_with_headroom() {
+        let mut engine = BeatEngine::new();
+        let starter_drums = [
+            DrumInstrument::Kick,
+            DrumInstrument::Snare,
+            DrumInstrument::ClosedHat,
+            DrumInstrument::OpenHat,
+        ];
+
+        // Pattern has Kick + CrashCymbal on step 0, OpenHat on step 2, Cowbell on step 4
+        let mut locked = BeatPattern::starter_berlin_4x4();
+        locked.set(DrumInstrument::CrashCymbal, 0, true); // Locked in `starter_drums`!
+        assert_eq!(locked.groove_tier(), BeatGrooveTier::LockedGroove);
+
+        let (cmds, pulses) = engine.step_on_sixteenth(&locked, 0, &starter_drums, false, false);
+        // CrashCymbal is NOT in starter_drums -> must NOT trigger!
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            AudioCommand::TriggerDrum {
+                instrument: DrumInstrument::Kick,
+                ..
+            }
+        )));
+        assert!(!cmds.iter().any(|c| matches!(
+            c,
+            AudioCommand::TriggerDrum {
+                instrument: DrumInstrument::CrashCymbal,
+                ..
+            }
+        )));
+        assert!(!pulses.crash_emp_clear);
+        assert!(pulses.kick_ring);
+        assert!(engine.modifiers.last_fired_drums[DrumInstrument::Kick.index()]);
+        assert!(!engine.modifiers.last_fired_drums[DrumInstrument::CrashCymbal.index()]);
+        let locked_kick_ticks = engine.modifiers.kick_window_ticks;
+        let locked_hat_bonus = engine.modifiers.hat_speed_bonus;
+
+        // DeadAir pattern (< 25% headroom -> 0.55x scale)
+        let mut dead_air = BeatPattern::new("Sparse");
+        dead_air.set(DrumInstrument::Kick, 0, true);
+        dead_air.set(DrumInstrument::ClosedHat, 0, true);
+        assert_eq!(dead_air.groove_tier(), BeatGrooveTier::DeadAir);
+        let mut dead_engine = BeatEngine::new();
+        let _ = dead_engine.step_on_sixteenth(&dead_air, 0, &starter_drums, false, false);
+        assert!(dead_engine.modifiers.kick_window_ticks < locked_kick_ticks);
+        assert!(dead_engine.modifiers.hat_speed_bonus < locked_hat_bonus);
+
+        // ClippingMix pattern (> 90% headroom -> 0.40x scale + elevated glitch aggro)
+        let mut clipped = BeatPattern::new("Clipped");
+        for s in 0..64 {
+            clipped.set(DrumInstrument::Kick, s, true);
+            clipped.set(DrumInstrument::Snare, s, true);
+            clipped.set(DrumInstrument::ClosedHat, s, true);
+        }
+        assert_eq!(clipped.groove_tier(), BeatGrooveTier::ClippingMix);
+        let mut clip_engine = BeatEngine::new();
+        let _ = clip_engine.step_on_sixteenth(&clipped, 0, &starter_drums, false, false);
+        assert!(clip_engine.modifiers.kick_window_ticks < dead_engine.modifiers.kick_window_ticks);
+        assert!(clip_engine.modifiers.glitch_aggro_mult > 1.2);
+
+        // Half-Time Drop skips odd-16th ClosedHat while keeping Kick/Snare heavy
+        let (ht_cmds, _) = engine.step_on_sixteenth(&clipped, 1, &starter_drums, true, false);
+        assert!(!ht_cmds.iter().any(|c| matches!(
+            c,
+            AudioCommand::TriggerDrum {
+                instrument: DrumInstrument::ClosedHat,
+                ..
+            }
+        )));
+        assert!(ht_cmds.iter().any(|c| matches!(
+            c,
+            AudioCommand::TriggerDrum {
+                instrument: DrumInstrument::Kick,
+                velocity
+            } if (*velocity - 1.0).abs() < f32::EPSILON
+        )));
+    }
+
+    #[test]
+    fn piano_roll_sequencer_quantizes_two_octaves_in_dark_scale() {
+        let mut patch = PatchCartridge::starter_act1_base_rack()[1].clone();
+        let mut roll = PianoRollPattern::empty();
+        // Step 0: degree 0 (root); Step 1: rest; Step 2: degree 12 (2nd octave in 5-note Hirajoshi = +2 octaves + 2nd degree)
+        roll.steps[0] = PianoRollStep {
+            degree: Some(0),
+            accent: true,
+            slide: false,
+        };
+        roll.steps[2] = PianoRollStep {
+            degree: Some(12),
+            accent: false,
+            slide: true,
+        };
+        patch.sequencer.piano_roll = Some(roll);
+        patch.sequencer.octave_offset = 0;
+
+        let mut seq = SlotSequencer::new(1);
+
+        // Step 0 quantized in Hirajoshi from A3 (57) -> 57
+        let ev0 = seq
+            .step_patch(&patch, 0, 57, DarkScale::Hirajoshi, false, false, false)
+            .expect("Step 0 must trigger");
+        assert_eq!(ev0.midi_note, 57);
+        assert!(ev0.accent);
+        assert_eq!(seq.last_step_idx, 0);
+
+        // Step 1 is a rest when not force_triggered
+        let ev1 = seq.step_patch(&patch, 1, 57, DarkScale::Hirajoshi, false, false, false);
+        assert!(ev1.is_none());
+
+        // Force-trigger on rest step 1 snaps immediately to next active note (step 2 -> degree 12,
+        // clamped to 9 = top of 2 octaves on 5-note Hirajoshi matching piano_roll.rs!)
+        let ev1_forced = seq
+            .step_patch(&patch, 1, 57, DarkScale::Hirajoshi, false, true, false)
+            .expect("Force trigger must find next active step");
+        assert_eq!(ev1_forced.step_idx, 2);
+        assert_eq!(
+            ev1_forced.midi_note,
+            DarkScale::Hirajoshi.quantize_degree(57, 9, 0)
+        );
+        assert!(ev1_forced.slide);
+
+        // On 7-note Aeolian (14 rows: 0..=13), degree 12 stays 12 without clamping
+        let ev_aeolian = seq
+            .step_patch(&patch, 2, 55, DarkScale::Aeolian, false, false, false)
+            .expect("Step 2 must trigger in Aeolian");
+        assert_eq!(
+            ev_aeolian.midi_note,
+            DarkScale::Aeolian.quantize_degree(55, 12, 0)
+        );
+
+        // Free pitch override on 5-note Hirajoshi uses clamped degree 9 -> chromatic +9 semitones
+        let ev_free = seq
+            .step_patch(&patch, 2, 57, DarkScale::Hirajoshi, true, false, false)
+            .expect("Step 2 must trigger");
+        assert_eq!(ev_free.midi_note, 57 + 9);
+    }
+
+    #[test]
+    fn stage_lock_in_blocks_patch_and_beat_edits_during_combat_stage() {
+        let mut world = GameWorld::new();
+        assert_eq!(world.zone(), Act1ZoneId::NeukoellnWgStudio);
+
+        // Allowed in Studio
+        let new_beat = BeatPattern::starter_electro_syncopated();
+        assert!(world.set_beat_pattern(new_beat.clone()));
+        assert!(world.set_soundcheck_mode(SoundcheckMode::Shielded));
+        assert!(world.set_studio_preview(true, 1));
+        assert!(world.set_palette(AoiPaletteId::OliveClassic));
+
+        let custom_patch = PatchCartridge::starter_act1_base_rack()[1].clone();
+        assert!(world.set_slot_patch(1, custom_patch.clone()));
+
+        // Enter Stage 1 -> Stage Lock-In active!
+        assert!(world.enter_stage(Act1ZoneId::Stage1SpaetiRain));
+        assert_eq!(world.zone(), Act1ZoneId::Stage1SpaetiRain);
+
+        assert!(!world.set_slot_patch(1, custom_patch));
+        assert!(!world.set_beat_pattern(BeatPattern::starter_industrial_drive()));
+        assert!(!world.purchase_upgrade(UpgradeKind::Heatsink));
+        assert!(!world.set_palette(AoiPaletteId::OliveClassic));
+        assert!(!world.set_soundcheck_mode(SoundcheckMode::Standard));
+        assert!(!world.set_studio_preview(true, 0));
+    }
+
+    #[test]
+    fn acoustic_counterplay_hi_pass_feedback_phase_linker_and_pylon_emp() {
+        // 1) HiPassDrone deflects cutoff < 600 Hz (unless Noise) and takes damage from high cutoff
+        let mut w_hipass = GameWorld::new();
+        let profile = SaveProfile {
+            highest_unlocked_stage: 8,
+            ..Default::default()
+        };
+        w_hipass.apply_save_profile(&profile);
+
+        let mut low_cut_patch = PatchCartridge::starter_act1_base_rack()[1].clone();
+        let SynthEngine::Subtractive { filter, .. } = &mut low_cut_patch.engine;
+        filter.cutoff_hz = 320.0;
+        assert!(w_hipass.set_slot_patch(1, low_cut_patch));
+        assert!(w_hipass.enter_stage(Act1ZoneId::Stage5UBahnTunnel));
+
+        let drone_initial = w_hipass
+            .snapshot()
+            .enemies
+            .iter()
+            .find(|e| e.kind == EnemyKind::HiPassDrone)
+            .expect("HiPassDrone present in Stage 5")
+            .clone();
+
+        let mut saw_deflect = false;
+        for t in 0..180u32 {
+            let snap = w_hipass.snapshot();
+            let drone = snap
+                .enemies
+                .iter()
+                .find(|e| e.id == drone_initial.id)
+                .expect("Drone should survive deflected low-pass shots");
+            if snap.floating_texts.iter().any(|f| f.text.contains("DEFLECT")) {
+                saw_deflect = true;
+                break;
+            }
+            let dir = (drone.pos - snap.player.pos).normalize_or_zero();
+            w_hipass.step(&SimInput {
+                move_vec: dir,
+                aim_world: drone.pos,
+                slot_held: [false, true, false, false],
+                slot_just_pressed: [false, t.is_multiple_of(16), false, false],
+                ..Default::default()
+            });
+        }
+        let snap_after_low = w_hipass.snapshot();
+        let drone_after_low = snap_after_low
+            .enemies
+            .iter()
+            .find(|e| e.id == drone_initial.id)
+            .expect("Drone should survive deflected low-pass shots");
+        assert!(
+            (drone_after_low.hp - drone_initial.hp).abs() < 0.01,
+            "HiPassDrone should deflect < 600 Hz shots"
+        );
+        assert!(saw_deflect, "Expected LOW-PASS DEFLECT! floating text");
+
+        // 2) FeedbackSwarmer heals +10 HP when hit by release_ms > 150.0
+        let mut w_fb = GameWorld::new();
+        let p2 = SaveProfile {
+            highest_unlocked_stage: 8,
+            beat: BeatPattern::new("Empty"),
+            ..Default::default()
+        };
+        w_fb.apply_save_profile(&p2);
+        let mut slow_rel_patch = PatchCartridge::starter_act1_base_rack()[1].clone();
+        let SynthEngine::Subtractive { envelope, .. } = &mut slow_rel_patch.engine;
+        envelope.release_ms = 280.0;
+        assert!(w_fb.set_slot_patch(1, slow_rel_patch));
+        let mut chip_perc = PatchCartridge::starter_act1_base_rack()[3].clone();
+        let SynthEngine::Subtractive { filter, .. } = &mut chip_perc.engine;
+        filter.resonance_q = 0.0;
+        assert!(w_fb.set_slot_patch(3, chip_perc));
+        assert!(w_fb.enter_stage(Act1ZoneId::Stage2BackAlley));
+
+        // First chip a swarmer with a single off-beat Slot 3 tap so its HP is below max
+        let swarmer_id = w_fb
+            .snapshot()
+            .enemies
+            .iter()
+            .find(|e| e.kind == EnemyKind::FeedbackSwarmer)
+            .expect("Swarmer present in Stage 2")
+            .id;
+        let sw_max_hp = w_fb
+            .snapshot()
+            .enemies
+            .iter()
+            .find(|e| e.id == swarmer_id)
+            .unwrap()
+            .max_hp;
+        let mut fired_chip = false;
+        for _t in 0..240u32 {
+            let snap = w_fb.snapshot();
+            let sw = snap
+                .enemies
+                .iter()
+                .find(|e| e.id == swarmer_id)
+                .expect("Swarmer alive");
+            if sw.hp < sw_max_hp {
+                break;
+            }
+            let dist = sw.pos.distance(snap.player.pos);
+            let off_beat = (w_fb.clock().beat_phase - 0.25).abs() < 0.05;
+            let fire = !fired_chip && dist <= 2.4 && off_beat;
+            if fire {
+                fired_chip = true;
+            }
+            w_fb.step(&SimInput {
+                move_vec: (sw.pos - snap.player.pos).normalize_or_zero(),
+                aim_world: sw.pos,
+                slot_just_pressed: [false, false, false, fire],
+                ..Default::default()
+            });
+        }
+        let hp_before_feedback = w_fb
+            .snapshot()
+            .enemies
+            .iter()
+            .find(|e| e.id == swarmer_id)
+            .expect("Swarmer alive")
+            .hp;
+        assert!(hp_before_feedback < sw_max_hp, "Swarmer should be chipped first");
+        // Now hit with long-release LeadArp (> 150 ms)
+        let mut saw_feedback = false;
+        for t in 0..120u32 {
+            let snap = w_fb.snapshot();
+            let sw = snap
+                .enemies
+                .iter()
+                .find(|e| e.id == swarmer_id)
+                .expect("Swarmer alive");
+            if snap.floating_texts.iter().any(|f| f.text.contains("FEEDBACK")) {
+                saw_feedback = true;
+                break;
+            }
+            w_fb.step(&SimInput {
+                move_vec: (sw.pos - snap.player.pos).normalize_or_zero(),
+                aim_world: sw.pos,
+                slot_held: [false, true, false, false],
+                slot_just_pressed: [false, t.is_multiple_of(14), false, false],
+                ..Default::default()
+            });
+        }
+        let hp_after_feedback = w_fb
+            .snapshot()
+            .enemies
+            .iter()
+            .find(|e| e.id == swarmer_id)
+            .expect("Swarmer alive")
+            .hp;
+        assert!(saw_feedback, "Expected FEEDBACK! heal trigger");
+        assert!(hp_after_feedback > hp_before_feedback);
+
+        // 3) PhaseLinker projects phase tethers onto allies in Stage 6
+        let mut w_phase = GameWorld::new();
+        let p6 = SaveProfile {
+            highest_unlocked_stage: 8,
+            ..Default::default()
+        };
+        w_phase.apply_save_profile(&p6);
+        assert!(w_phase.enter_stage(Act1ZoneId::Stage6RelayPerimeter));
+        w_phase.step(&SimInput::default());
+        let snap6 = w_phase.snapshot();
+        assert!(!snap6.phase_tethers.is_empty());
+        assert!(snap6.enemies.iter().any(|e| e.tethered_shielded));
+
+        // 4) VoltagePylon EMP detonation on SubBass / Accent hit in Stage 1
+        let mut w_pylon = GameWorld::new();
+        assert!(w_pylon.enter_stage(Act1ZoneId::Stage1SpaetiRain));
+        let pylon_pos = w_pylon.snapshot().pylons[0].pos;
+        let mut triggered_emp = false;
+        for t in 0..220 {
+            let snap = w_pylon.snapshot();
+            let dir = (pylon_pos - snap.player.pos).normalize_or_zero();
+            let close = snap.player.pos.distance(pylon_pos) < 2.2;
+            let cmds = w_pylon.step(&SimInput {
+                move_vec: if close { Vec2::ZERO } else { dir },
+                aim_world: pylon_pos,
+                slot_just_pressed: [close && t % 15 == 0, false, false, false],
+                ..Default::default()
+            });
+            if cmds
+                .iter()
+                .any(|c| matches!(c, AudioCommand::SfxEvent(SfxKind::PylonEmp)))
+            {
+                triggered_emp = true;
+                break;
+            }
+        }
+        assert!(triggered_emp, "SubBass hit on charged VoltagePylon must trigger EMP");
+        assert!(w_pylon.snapshot().pylons[0].charge < 1.0);
     }
 
     #[test]
     fn determinism_10000_ticks_produces_identical_state_hashes() {
-        let mut w1 = GameWorld::with_zone(Act1ZoneId::SpaetiAlleyRun1);
-        let mut w2 = GameWorld::with_zone(Act1ZoneId::SpaetiAlleyRun1);
+        let mut w1 = GameWorld::with_zone(Act1ZoneId::Stage1SpaetiRain);
+        let mut w2 = GameWorld::with_zone(Act1ZoneId::Stage1SpaetiRain);
 
         for tick in 0..10_000u64 {
             let angle = (tick as f32) * 0.031;
@@ -135,7 +510,11 @@ mod tests {
 
             let c1 = w1.step(&input);
             let c2 = w2.step(&input);
-            assert_eq!(c1.len(), c2.len(), "Audio command count diverged at tick {tick}");
+            assert_eq!(
+                c1.len(),
+                c2.len(),
+                "Audio command count diverged at tick {tick}"
+            );
 
             if tick % 500 == 499 {
                 assert_eq!(
@@ -150,25 +529,18 @@ mod tests {
     }
 
     #[test]
-    fn act1_full_progression_hub_to_victory() {
+    fn full_act1_eight_stages_plus_midboss_and_final_boss_clear_with_unlocks() {
         let mut world = GameWorld::new();
-        assert_eq!(world.zone(), Act1ZoneId::TitleIntro);
+        assert_eq!(world.zone(), Act1ZoneId::NeukoellnWgStudio);
 
-        // Press interact to enter Neukoelln WG Studio Hub
-        world.step(&SimInput {
-            interact_pressed: true,
-            ..Default::default()
-        });
-        assert_eq!(world.zone(), Act1ZoneId::NeukoellnWgHub);
-
-        // Test Soundcheck Dummy in Hub
-        for t in 0..80 {
+        // Verify Soundcheck Dummy telemetry in Studio
+        for t in 0..60 {
             let snap = world.snapshot();
             let dummy = snap
                 .enemies
                 .iter()
                 .find(|e| e.kind == EnemyKind::SoundcheckDummy)
-                .expect("Soundcheck dummy must exist in Hub");
+                .expect("Soundcheck dummy must exist in Studio");
             world.step(&SimInput {
                 aim_world: dummy.pos,
                 slot_held: [false, true, false, false],
@@ -178,102 +550,335 @@ mod tests {
         }
         assert!(world.snapshot().soundcheck.total_hits > 0);
 
-        // Walk into Hub portal -> SpaetiAlleyRun1
-        for _ in 0..400 {
-            let snap = world.snapshot();
-            if snap.zone == Act1ZoneId::SpaetiAlleyRun1 {
+        // Tune Slot 1 SubBass attack slightly slower in Studio so it effortlessly breaches Noise-Gate Turrets
+        let mut sub_patch = world.slot_patch(0).unwrap().clone();
+        let SynthEngine::Subtractive { envelope, .. } = &mut sub_patch.engine;
+        envelope.attack_ms = 65.0;
+        assert!(world.set_slot_patch(0, sub_patch));
+
+        for stage in Act1ZoneId::ALL_STAGES {
+            assert!(
+                world.enter_stage(stage),
+                "Stage {stage:?} should be unlocked in progression order"
+            );
+
+            // In Studio before Stage 4 / Stage 7, equip unlocked oscillators if available!
+            let mut ticks = 0u32;
+            while world.snapshot().stage_clear.is_none() && ticks < 24_000 {
+                ticks += 1;
+                let snap = world.snapshot();
+
+                // If player returned to Studio due to defeat, fail test immediately
+                if snap.zone == Act1ZoneId::NeukoellnWgStudio {
+                    panic!("Player was defeated in {stage:?} at tick {ticks}");
+                }
+
+                // Target priority: PhaseLinker -> CapacitorTower (when boss phase 2) -> nearest combat enemy
+                let boss_in_p2 = snap.enemies.iter().any(|e| {
+                    e.kind == EnemyKind::EvictionTransformerBoss && e.boss_phase == 2
+                });
+                let target = snap
+                    .enemies
+                    .iter()
+                    .filter(|e| e.kind == EnemyKind::PhaseLinker)
+                    .min_by(|a, b| {
+                        a.pos
+                            .distance_squared(snap.player.pos)
+                            .total_cmp(&b.pos.distance_squared(snap.player.pos))
+                    })
+                    .or_else(|| {
+                        if boss_in_p2 {
+                            snap.enemies
+                                .iter()
+                                .filter(|e| e.kind == EnemyKind::CapacitorTower)
+                                .min_by(|a, b| {
+                                    a.pos
+                                        .distance_squared(snap.player.pos)
+                                        .total_cmp(&b.pos.distance_squared(snap.player.pos))
+                                })
+                        } else {
+                            None
+                        }
+                    })
+                    .or_else(|| {
+                        snap.enemies
+                            .iter()
+                            .filter(|e| e.kind != EnemyKind::SoundcheckDummy)
+                            .min_by(|a, b| {
+                                a.pos
+                                    .distance_squared(snap.player.pos)
+                                    .total_cmp(&b.pos.distance_squared(snap.player.pos))
+                            })
+                    });
+
+                let mut move_vec = Vec2::ZERO;
+                let mut aim_world = snap.player.pos + Vec2::X;
+                let mut fire_sub = false;
+                let mut fire_lead = false;
+
+                if let Some(t) = target {
+                    aim_world = t.pos;
+                    let to_t = t.pos - snap.player.pos;
+                    let dist = to_t.length();
+                    let dir = to_t.normalize_or_zero();
+                    let tang = Vec2::new(-dir.y, dir.x)
+                        * if (ticks / 45).is_multiple_of(2) {
+                            0.45
+                        } else {
+                            -0.45
+                        };
+
+                    if dist > 2.9 {
+                        move_vec = (dir + tang * 0.5).normalize_or_zero();
+                    } else if dist < 1.6 {
+                        move_vec = (-dir + tang).normalize_or_zero();
+                    } else {
+                        move_vec = tang;
+                    }
+
+                    // Avoid Stage 5 active/telegraphing third-rail band
+                    if let Some(surge) = snap.rail_surge {
+                        if (surge.active || surge.telegraphing)
+                            && snap.player.pos.y >= surge.y_min - 0.5
+                            && snap.player.pos.y <= surge.y_max + 0.5
+                        {
+                            move_vec.y = if snap.player.pos.y >= 0.0 { -1.0 } else { 1.0 };
+                        }
+                    }
+
+                    if (t.gate_threshold > 0.0 && !t.gate_breached) || t.shield > 0.0 {
+                        if dist > 2.6 {
+                            move_vec = dir;
+                        }
+                        fire_sub = true;
+                    } else {
+                        fire_lead = true;
+                        if dist < 3.2 && ticks.is_multiple_of(28) {
+                            fire_sub = true;
+                        }
+                    }
+                }
+
+                world.step(&SimInput {
+                    move_vec,
+                    aim_world,
+                    slot_held: [fire_sub, fire_lead, ticks.is_multiple_of(200), false],
+                    slot_just_pressed: [
+                        fire_sub && ticks.is_multiple_of(24),
+                        fire_lead && ticks.is_multiple_of(14),
+                        ticks.is_multiple_of(200),
+                        ticks.is_multiple_of(65),
+                    ],
+                    dash_pressed: ticks.is_multiple_of(80),
+                    drop_overload_pressed: snap.player.crowd_resonance >= 100.0,
+                    ..Default::default()
+                });
+            }
+
+            let summary = world
+                .snapshot()
+                .stage_clear
+                .expect("Stage must clear with S/A/B/C rank summary");
+            assert!(matches!(
+                summary.rank,
+                StageRank::S | StageRank::A | StageRank::B | StageRank::C
+            ));
+
+            world.return_to_studio();
+            // Upgrade PreampHP or Heatsink when affordable in Studio!
+            let _ = world.purchase_upgrade(UpgradeKind::PreampHp);
+            let _ = world.purchase_upgrade(UpgradeKind::Heatsink);
+
+            // Equip newly unlocked oscillators in Studio for variety
+            if stage == Act1ZoneId::Stage3AltbauHinterhof {
+                let mut lead = world.slot_patch(1).unwrap().clone();
+                let SynthEngine::Subtractive { osc1, .. } = &mut lead.engine;
+                osc1.waveform = Waveform::PwmSquare { pulse_width: 0.35 };
+                assert!(world.set_slot_patch(1, lead));
+            }
+        }
+
+        let profile = world.save_profile();
+        assert_eq!(profile.cleared_stages, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(profile.best_ranks.len(), 8);
+        assert!(profile.b_side_unlocked);
+
+        for osc in WaveformKind::ALL {
+            assert!(
+                profile.unlocked_oscs.contains(&osc),
+                "Expected oscillator {osc:?} to unlock across Act I"
+            );
+        }
+        for drum in DrumInstrument::ALL {
+            assert!(
+                profile.unlocked_drums.contains(&drum),
+                "Expected drum {drum:?} to unlock across Act I"
+            );
+        }
+        for pal in AoiPaletteId::ALL {
+            assert!(
+                profile.unlocked_palettes.contains(&pal),
+                "Expected palette {pal:?} to unlock across Act I"
+            );
+        }
+
+        // B-Side is now enterable!
+        assert!(world.enter_stage(Act1ZoneId::BSideKottiUnderground));
+        assert_eq!(world.zone(), Act1ZoneId::BSideKottiUnderground);
+    }
+
+    #[test]
+    fn rhythm_offset_calibration_studio_audition_banks_and_hipass_dummy() {
+        let mut world = GameWorld::new();
+        assert_eq!(world.zone(), Act1ZoneId::NeukoellnWgStudio);
+
+        // Studio must NOT emit BackingPulse while preview is stopped
+        let mut saw_backing = false;
+        for _ in 0..80 {
+            let cmds = world.step(&SimInput::default());
+            if cmds
+                .iter()
+                .any(|c| matches!(c, AudioCommand::BackingPulse { .. }))
+            {
+                saw_backing = true;
+            }
+        }
+        assert!(
+            !saw_backing,
+            "Studio must stay quiet (no BackingPulse) when preview is stopped"
+        );
+
+        // Audition stage syncs BPM and Dark Scale, and emits BackingPulse when preview is playing
+        let mut prof = SaveProfile {
+            highest_unlocked_stage: 8,
+            ..Default::default()
+        };
+        let mut bank1 = PatchCartridge::starter_act1_base_rack();
+        bank1[1].patch_name = "Bank1_Custom".to_string();
+        let mut bank2 = PatchCartridge::starter_act1_base_rack();
+        bank2[1].patch_name = "Bank2_Custom".to_string();
+        prof.set_rack_banks([
+            PatchCartridge::starter_act1_base_rack(),
+            bank1,
+            bank2,
+        ]);
+        world.apply_save_profile(&prof);
+
+        // Selecting Bank 2 & syncing back preserves Bank 0/1/2 without overwriting Bank 0
+        world.select_bank(1);
+        assert_eq!(
+            world.slot_patch(1).map(|p| p.patch_name.as_str()),
+            Some("Bank1_Custom")
+        );
+        let mut synced = SaveProfile::default();
+        world.sync_to_save_profile(&mut synced);
+        let banks = synced.effective_rack_banks();
+        assert_eq!(banks[0][1].patch_name, "Act1_Hirajoshi_Saw");
+        assert_eq!(banks[1][1].patch_name, "Bank1_Custom");
+        assert_eq!(banks[2][1].patch_name, "Bank2_Custom");
+        world.select_bank(0);
+
+        // Audition Stage 8 (138 BPM) updates clock BPM and emits BackingPulse during preview
+        world.set_studio_audition_stage(Act1ZoneId::Stage8SubstationBoss);
+        assert!((world.clock().bpm - 138.0).abs() < 0.01);
+        assert!(world.set_studio_preview(true, 1));
+        let mut preview_backing = false;
+        for _ in 0..70 {
+            let cmds = world.step(&SimInput::default());
+            if cmds
+                .iter()
+                .any(|c| matches!(c, AudioCommand::BackingPulse { .. }))
+            {
+                preview_backing = true;
                 break;
             }
-            let portal = snap.portal_pos.expect("Hub portal exists");
-            let dir = (portal - snap.player.pos).normalize_or_zero();
+        }
+        assert!(preview_backing, "Studio preview must emit BackingPulse");
+        assert!(world.set_studio_preview(false, 1));
+
+        // SoundcheckMode::HiPass deflects < 600 Hz shots on SoundcheckDummy
+        assert!(world.set_soundcheck_mode(SoundcheckMode::HiPass));
+        let mut low_lead = world.slot_patch(1).unwrap().clone();
+        let SynthEngine::Subtractive { filter, .. } = &mut low_lead.engine;
+        filter.cutoff_hz = 300.0;
+        assert!(world.set_slot_patch(1, low_lead));
+        let dummy = world
+            .snapshot()
+            .enemies
+            .iter()
+            .find(|e| e.kind == EnemyKind::SoundcheckDummy)
+            .unwrap()
+            .clone();
+        let mut deflected = false;
+        for t in 0..45u32 {
             world.step(&SimInput {
-                move_vec: dir,
+                aim_world: dummy.pos,
+                slot_held: [false, true, false, false],
+                slot_just_pressed: [false, t == 0, false, false],
                 ..Default::default()
             });
-        }
-        assert_eq!(world.zone(), Act1ZoneId::SpaetiAlleyRun1);
-
-        // Equip Gate Crusher Cannon (index 6) in Slot 1 & Overdrive Breaker or Venom when needed,
-        // and fight through SpaetiAlleyRun1 -> TransformerYardRun2 -> EvictionTransformerBoss -> Act1Victory
-        let all_patches = PatchCartridge::starter_cartridges();
-        world.set_slot_patch(0, all_patches[6].clone()); // Gate_Crusher_Cannon for Noise-Gate Turrets
-        world.set_slot_patch(1, all_patches[5].clone()); // Phrygian_303_Venom for rapid tracking
-
-        let mut safety_ticks = 0;
-        while world.zone() != Act1ZoneId::Act1Victory && safety_ticks < 24_000 {
-            safety_ticks += 1;
-            let snap = world.snapshot();
-
-            // Keep player topped up if testing pure combat progression speed, while still fighting naturally
-            let mut move_vec = Vec2::ZERO;
-            let mut aim_world = snap.player.pos + Vec2::X;
-            let mut fire_sub = false;
-            let mut fire_lead = false;
-
-            if snap.portal_open {
-                if let Some(portal) = snap.portal_pos {
-                    move_vec = (portal - snap.player.pos).normalize_or_zero();
-                }
-            } else if let Some(target) = snap
-                .enemies
+            if world
+                .snapshot()
+                .floating_texts
                 .iter()
-                .filter(|e| e.kind != EnemyKind::SoundcheckDummy)
-                .min_by(|a, b| {
-                    a.pos
-                        .distance_squared(snap.player.pos)
-                        .total_cmp(&b.pos.distance_squared(snap.player.pos))
-                })
+                .any(|f| f.text.contains("DEFLECT"))
             {
-                aim_world = target.pos;
-                let dist = target.pos.distance(snap.player.pos);
-                if dist > 2.8 {
-                    move_vec = (target.pos - snap.player.pos).normalize_or_zero();
-                } else if dist < 1.6 {
-                    move_vec = (snap.player.pos - target.pos).normalize_or_zero();
-                }
-
-                // Swap to Overdrive Breaker if shielded target exists, Gate Crusher if closed Noise-Gate
-                if target.shield > 0.0 {
-                    if world.slot_patch(0).map(|p| p.patch_name.as_str()) != Some("Spaeti_Overdrive_Breaker") {
-                        world.set_slot_patch(0, all_patches[4].clone());
-                    }
-                    fire_sub = true;
-                } else if target.gate_threshold > 0.0 && !target.gate_breached {
-                    if world.slot_patch(0).map(|p| p.patch_name.as_str()) != Some("Gate_Crusher_Cannon") {
-                        world.set_slot_patch(0, all_patches[6].clone());
-                    }
-                    fire_sub = true;
-                } else {
-                    fire_lead = true;
-                    if dist < 3.4 && safety_ticks % 24 == 0 {
-                        fire_sub = true;
-                    }
-                }
+                deflected = true;
+                break;
             }
-
-            world.step(&SimInput {
-                move_vec,
-                aim_world,
-                slot_held: [fire_sub, fire_lead, safety_ticks % 180 == 0, false],
-                slot_just_pressed: [
-                    fire_sub && safety_ticks % 22 == 0,
-                    fire_lead && safety_ticks % 12 == 0,
-                    safety_ticks % 180 == 0,
-                    safety_ticks % 70 == 0,
-                ],
-                dash_pressed: safety_ticks % 85 == 0,
-                drop_overload_pressed: snap.player.crowd_resonance >= 100.0,
-                ..Default::default()
-            });
         }
+        assert!(deflected, "HiPass SoundcheckDummy must deflect < 600 Hz");
 
-        assert_eq!(
-            world.zone(),
-            Act1ZoneId::Act1Victory,
-            "Failed to clear Act I within {safety_ticks} ticks (stuck in {:?}, wave {}/{})",
-            world.zone(),
-            world.snapshot().wave_index,
-            world.snapshot().total_waves
+        // Rhythm offset calibration shifts timing window cleanly
+        // Advance to beat_phase ~= 0.12 (120 BPM -> 0.5s/beat -> +60 ms shift puts calibrated phase at 0.00!)
+        let mut cal_world = GameWorld::new();
+        cal_world.set_studio_audition_stage(Act1ZoneId::Stage1SpaetiRain);
+        let settings_shifted = game_data::GameSettings {
+            rhythm_offset_ms: 150.0,
+            ..Default::default()
+        };
+        cal_world.apply_settings(&settings_shifted);
+        // Step until beat_phase is near 0.30 (normally OffBeat, but shifted by -0.31 beats -> ~0.99 = Perfect!)
+        while cal_world.clock().beat_phase < 0.28 {
+            cal_world.step(&SimInput::default());
+        }
+        let dummy_pos = cal_world
+            .snapshot()
+            .enemies
+            .iter()
+            .find(|e| e.kind == EnemyKind::SoundcheckDummy)
+            .unwrap()
+            .pos;
+        cal_world.step(&SimInput {
+            aim_world: dummy_pos,
+            slot_just_pressed: [false, true, false, false],
+            ..Default::default()
+        });
+        let res_shifted = cal_world.snapshot().player.crowd_resonance;
+        // Without offset, beat_phase ~0.29 is OffBeat (+2.2 resonance); with +150ms offset, it lands on Perfect (+11.0)!
+        assert!(
+            res_shifted >= 10.0,
+            "Expected calibrated Perfect resonance >= 10.0, got {res_shifted}"
+        );
+
+        // enter_victory_epilogue works cleanly
+        world.enter_victory_epilogue();
+        assert_eq!(world.zone(), Act1ZoneId::Act1Victory);
+    }
+
+    #[test]
+    fn osc1_mix_and_polyphony_budget_rebalance_work() {
+        let full_mix = PatchCartridge::starter_act1_base_rack()[1].clone();
+        let mut half_mix = full_mix.clone();
+        let SynthEngine::Subtractive { osc1, .. } = &mut half_mix.engine;
+        osc1.mix = 0.25;
+        let s_full = CompiledPatchStats::compile_act1(&full_mix);
+        let s_half = CompiledPatchStats::compile_act1(&half_mix);
+        assert!(s_full.base_damage > s_half.base_damage);
+        assert!(
+            s_full.polyphony_cost < 3.5,
+            "Rebalanced starter polyphony_cost should sit cleanly under 3.5 (got {})",
+            s_full.polyphony_cost
         );
     }
 }

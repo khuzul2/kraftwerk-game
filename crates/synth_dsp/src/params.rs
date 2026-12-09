@@ -3,7 +3,49 @@
 //! All types in this module are strictly `Copy` with zero heap allocations so they
 //! can safely cross the `rtrb` SPSC ring buffer into the real-time audio callback.
 
-use game_data::{DarkScale, FxNode, LfoTarget, PatchCartridge, SynthEngine, Waveform};
+use game_data::{DarkScale, DrumInstrument, FxNode, LfoTarget, PatchCartridge, SynthEngine, Waveform};
+
+/// Parameterless, strictly `Copy` oscillator tag covering all 8 Act I base waveforms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WaveformTag {
+    Sine,
+    Sawtooth,
+    Square,
+    TriangleSub,
+    PwmSquare,
+    Noise,
+    SuperSaw,
+    HardSyncAcid,
+}
+
+impl WaveformTag {
+    /// Extracts a sanitized `(WaveformTag, param)` pair from a [`game_data::Waveform`].
+    #[inline]
+    pub fn from_waveform(w: Waveform) -> (Self, f32) {
+        match w {
+            Waveform::Sine => (Self::Sine, 0.5),
+            Waveform::Sawtooth => (Self::Sawtooth, 0.5),
+            Waveform::Square { pulse_width } => (
+                Self::Square,
+                finite_clamp(pulse_width, 0.05, 0.95, 0.5),
+            ),
+            Waveform::TriangleSub => (Self::TriangleSub, 0.5),
+            Waveform::PwmSquare { pulse_width } => (
+                Self::PwmSquare,
+                finite_clamp(pulse_width, 0.05, 0.95, 0.35),
+            ),
+            Waveform::Noise => (Self::Noise, 0.5),
+            Waveform::SuperSaw { spread_cents } => (
+                Self::SuperSaw,
+                finite_clamp(spread_cents, 0.0, 100.0, 18.0),
+            ),
+            Waveform::HardSyncAcid { sync_ratio } => (
+                Self::HardSyncAcid,
+                finite_clamp(sync_ratio, 1.0, 12.0, 2.5),
+            ),
+        }
+    }
+}
 
 /// Compiled, fixed-layout synthesis parameters for a single Portable Rack slot.
 ///
@@ -11,12 +53,16 @@ use game_data::{DarkScale, FxNode, LfoTarget, PatchCartridge, SynthEngine, Wavef
 /// [`SlotSynthParams::from_patch`] before being pushed across `rtrb`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SlotSynthParams {
-    pub osc1_waveform: Waveform,
+    pub osc1_waveform: WaveformTag,
+    /// Oscillator parameter: pulse width (`Square`/`PwmSquare`), spread cents (`SuperSaw`), or sync ratio (`HardSyncAcid`).
+    pub osc1_param: f32,
     pub osc1_detune_cents: f32,
     pub osc1_phase_reset: bool,
     pub osc1_mix: f32,
 
-    pub osc2_waveform: Waveform,
+    pub osc2_waveform: WaveformTag,
+    /// Oscillator parameter: pulse width (`Square`/`PwmSquare`), spread cents (`SuperSaw`), or sync ratio (`HardSyncAcid`).
+    pub osc2_param: f32,
     pub osc2_detune_cents: f32,
     pub osc2_phase_reset: bool,
     pub osc2_mix: f32,
@@ -45,11 +91,13 @@ pub struct SlotSynthParams {
 impl Default for SlotSynthParams {
     fn default() -> Self {
         Self {
-            osc1_waveform: Waveform::Sawtooth,
+            osc1_waveform: WaveformTag::Sawtooth,
+            osc1_param: 0.5,
             osc1_detune_cents: -5.0,
             osc1_phase_reset: true,
             osc1_mix: 1.0,
-            osc2_waveform: Waveform::Square { pulse_width: 0.5 },
+            osc2_waveform: WaveformTag::Square,
+            osc2_param: 0.5,
             osc2_detune_cents: 5.0,
             osc2_phase_reset: false,
             osc2_mix: 0.35,
@@ -122,13 +170,18 @@ impl SlotSynthParams {
                     }
                 }
 
+                let (osc1_waveform, osc1_param) = WaveformTag::from_waveform(osc1.waveform);
+                let (osc2_waveform, osc2_param) = WaveformTag::from_waveform(osc2.waveform);
+
                 Self {
-                    osc1_waveform: sanitize_waveform(osc1.waveform),
+                    osc1_waveform,
+                    osc1_param,
                     osc1_detune_cents: finite_clamp(osc1.detune_cents, -2400.0, 2400.0, 0.0),
                     osc1_phase_reset: osc1.phase_reset,
                     osc1_mix: finite_clamp(osc1.mix, 0.0, 2.0, 1.0),
 
-                    osc2_waveform: sanitize_waveform(osc2.waveform),
+                    osc2_waveform,
+                    osc2_param,
                     osc2_detune_cents: finite_clamp(osc2.detune_cents, -2400.0, 2400.0, 0.0),
                     osc2_phase_reset: osc2.phase_reset,
                     osc2_mix: finite_clamp(osc2.mix, 0.0, 2.0, 0.35),
@@ -158,16 +211,6 @@ impl SlotSynthParams {
     }
 }
 
-#[inline]
-fn sanitize_waveform(w: Waveform) -> Waveform {
-    match w {
-        Waveform::Square { pulse_width } => Waveform::Square {
-            pulse_width: finite_clamp(pulse_width, 0.05, 0.95, 0.5),
-        },
-        other => other,
-    }
-}
-
 /// Non-pitched tactile sound effects synthesized inside the real-time DSP engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DspSfx {
@@ -180,6 +223,11 @@ pub enum DspSfx {
     DropOverload,
     PickupCartridge,
     ZoneClear,
+    PylonEmp,
+    CrateBreak,
+    UpgradeBuy,
+    RankFanfare,
+    MidBossPhase,
 }
 
 /// Lock-free commands sent from simulation/UI threads to [`crate::SynthEngineCore`].
@@ -192,6 +240,10 @@ pub enum DspMessage {
         accent: bool,
         slide: bool,
         gate_secs: f32,
+    },
+    TriggerDrum {
+        instrument: DrumInstrument,
+        velocity: f32,
     },
     UpdateSlotParams {
         slot: u8,
@@ -210,4 +262,15 @@ pub enum DspMessage {
     },
     Sfx(DspSfx),
     SetMasterVolume(f32),
+    SetMixVolumes {
+        master: f32,
+        synth: f32,
+        music: f32,
+        sfx: f32,
+    },
+    SetPauseMuffle(bool),
+    SetAmbience {
+        active: bool,
+        rain_level: f32,
+    },
 }

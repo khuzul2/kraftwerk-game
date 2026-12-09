@@ -1,4 +1,5 @@
-//! Deterministic Patch-to-Physics compiler translating `.patch.ron` synthesis parameters into combat physics stats.
+//! Deterministic Patch-to-Physics compiler translating `.patch.ron` synthesis parameters
+//! into combat physics stats.
 
 use game_data::{FxNode, PatchCartridge, SlotType, SynthEngine, Waveform};
 
@@ -11,11 +12,32 @@ fn finite_clamp(val: f32, min: f32, max: f32, fallback: f32) -> f32 {
     }
 }
 
+#[inline]
+fn sanitize_waveform(waveform: Waveform) -> Waveform {
+    match waveform {
+        Waveform::Square { pulse_width } => Waveform::Square {
+            pulse_width: finite_clamp(pulse_width, 0.05, 0.95, 0.5),
+        },
+        Waveform::PwmSquare { pulse_width } => Waveform::PwmSquare {
+            pulse_width: finite_clamp(pulse_width, 0.08, 0.92, 0.35),
+        },
+        Waveform::SuperSaw { spread_cents } => Waveform::SuperSaw {
+            spread_cents: finite_clamp(spread_cents, 0.0, 60.0, 18.0),
+        },
+        Waveform::HardSyncAcid { sync_ratio } => Waveform::HardSyncAcid {
+            sync_ratio: finite_clamp(sync_ratio, 1.0, 8.0, 2.5),
+        },
+        other => other,
+    }
+}
+
 /// Deterministically compiled combat stats derived solely from a `PatchCartridge`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledPatchStats {
     pub slot_type: SlotType,
     pub primary_waveform: Waveform,
+    pub cutoff_hz: f32,
+    pub release_ms: f32,
     pub range: f32,
     pub projectile_speed: f32,
     pub width: f32,
@@ -41,8 +63,19 @@ pub struct CompiledPatchStats {
 }
 
 impl CompiledPatchStats {
-    /// Compiles a `PatchCartridge` into deterministic combat stats with two-sided trade-offs.
+    /// Compiles a `PatchCartridge` into deterministic combat stats with two-sided trade-offs
+    /// (including full `fx_chain` nodes).
     pub fn compile(patch: &PatchCartridge) -> Self {
+        Self::compile_internal(patch, true)
+    }
+
+    /// Compiles a `PatchCartridge` under Act I's pure Base Synthesis policy: ignores all
+    /// `fx_chain` entries (`delay_echo_count = 0`, zero overdrive/bitcrush FX bonus).
+    pub fn compile_act1(patch: &PatchCartridge) -> Self {
+        Self::compile_internal(patch, false)
+    }
+
+    fn compile_internal(patch: &PatchCartridge, include_fx: bool) -> Self {
         let stroke_rgba = game_data::VisualPalette::parse_hex_rgba(&patch.visual_palette.stroke);
         let emissive_rgba =
             game_data::VisualPalette::parse_hex_rgba(&patch.visual_palette.emissive);
@@ -64,10 +97,14 @@ impl CompiledPatchStats {
         let attack_ms = finite_clamp(envelope.attack_ms, 0.5, 400.0, 5.0);
         let attack_norm = finite_clamp((attack_ms - 1.0) / 199.0, 0.0, 1.0, 0.02);
         let sustain_norm = finite_clamp(envelope.sustain_level, 0.0, 1.0, 0.25);
-        let decay_norm =
-            finite_clamp(finite_clamp(envelope.decay_ms, 20.0, 800.0, 180.0) / 800.0, 0.0, 1.0, 0.22);
-        let release_norm =
-            finite_clamp(finite_clamp(envelope.release_ms, 10.0, 600.0, 60.0) / 600.0, 0.0, 1.0, 0.1);
+        let decay_norm = finite_clamp(
+            finite_clamp(envelope.decay_ms, 20.0, 800.0, 180.0) / 800.0,
+            0.0,
+            1.0,
+            0.22,
+        );
+        let release_ms = finite_clamp(envelope.release_ms, 10.0, 600.0, 60.0);
+        let release_norm = finite_clamp(release_ms / 600.0, 0.0, 1.0, 0.1);
         let pulses = patch.sequencer.euclidean.pulses.max(1) as f32;
 
         // Cutoff trade-off: High = long/fast/narrow; Low = short/slow/wide/high-poise
@@ -78,7 +115,7 @@ impl CompiledPatchStats {
         let mut poise_damage = ((1.0 - cutoff_norm) * 26.0 + 10.0) * pulse_poise_split;
 
         // Resonance Q trade-off: crit + shred vs Voice Heat
-        let crit_multiplier = 1.15 + res_q * 1.15;
+        let mut crit_multiplier = 1.15 + res_q * 1.15;
         let mut armor_shred = res_q * 0.55;
         let mut voice_heat_per_shot = 2.0 + res_q * 8.5;
 
@@ -89,20 +126,16 @@ impl CompiledPatchStats {
             finite_clamp((attack_ms - 20.0) / 10.0, 1.0, 30.0, 1.0).round() as u16
         };
 
-        let mut base_damage = 16.0 + attack_norm * 42.0;
+        let osc1_mix = finite_clamp(osc1.mix, 0.0, 1.0, 1.0);
+        let mut base_damage = (16.0 + attack_norm * 42.0) * (0.55 + 0.45 * osc1_mix);
         let mut threshold_power = 12.0 + attack_norm * 68.0;
         let mut knockback = 2.2;
         let mut shield_break_mult = 1.0;
         let mut polyphony_cost = 1.0 + (pulses * 0.25) + sustain_norm * 1.2 + release_norm * 0.8;
         let mut allows_harmonic_lock = true;
 
-        // Primary & secondary oscillator character
-        let primary_waveform = match osc1.waveform {
-            Waveform::Square { pulse_width } => Waveform::Square {
-                pulse_width: finite_clamp(pulse_width, 0.05, 0.95, 0.5),
-            },
-            other => other,
-        };
+        // Primary oscillator character across all 8 Act I base waveforms
+        let primary_waveform = sanitize_waveform(osc1.waveform);
         match primary_waveform {
             Waveform::Sine => {
                 knockback += 3.2;
@@ -122,28 +155,72 @@ impl CompiledPatchStats {
                 polyphony_cost += 0.8;
                 poise_damage += 4.0;
             }
+            Waveform::TriangleSub => {
+                poise_damage += 12.0;
+                voice_heat_per_shot *= 0.72;
+                base_damage *= 1.08;
+                knockback += 1.6;
+                width *= 1.12;
+            }
+            Waveform::PwmSquare { pulse_width } => {
+                // Enhanced shield breaker (1.75x base + PW boost) + wider beam
+                shield_break_mult = shield_break_mult * 1.75 + 0.35;
+                width *= 1.22 + (pulse_width - 0.5).abs() * 0.35;
+                polyphony_cost += 0.9;
+                poise_damage += 5.0;
+            }
             Waveform::Noise => {
                 base_damage *= 0.75;
                 width *= 1.35;
                 shield_break_mult += 0.25;
                 allows_harmonic_lock = false;
             }
+            Waveform::SuperSaw { spread_cents } => {
+                base_damage *= 1.25;
+                width *= 1.20 + (spread_cents / 60.0) * 0.15;
+                polyphony_cost += 1.6;
+                armor_shred += 0.25;
+            }
+            Waveform::HardSyncAcid { sync_ratio } => {
+                crit_multiplier += 0.55;
+                armor_shred += 0.45 + (sync_ratio - 1.0) * 0.04;
+                voice_heat_per_shot += 4.5;
+                base_damage *= 1.08;
+            }
         }
 
-        // Secondary oscillator subtle layering
+        // Secondary oscillator subtle layering across all 8 variants
         let osc2_mix = finite_clamp(osc2.mix, 0.0, 1.0, 0.5);
-        match osc2.waveform {
-            Waveform::Square { .. } => {
-                shield_break_mult += 0.35 * osc2_mix;
+        let secondary_waveform = sanitize_waveform(osc2.waveform);
+        match secondary_waveform {
+            Waveform::Sine => {
+                knockback += 1.2 * osc2_mix;
             }
             Waveform::Sawtooth => {
                 armor_shred += 0.15 * osc2_mix;
             }
-            Waveform::Sine => {
-                knockback += 1.2 * osc2_mix;
+            Waveform::Square { .. } => {
+                shield_break_mult += 0.35 * osc2_mix;
+            }
+            Waveform::TriangleSub => {
+                poise_damage += 4.5 * osc2_mix;
+                voice_heat_per_shot *= 1.0 - 0.10 * osc2_mix;
+            }
+            Waveform::PwmSquare { .. } => {
+                shield_break_mult += 0.50 * osc2_mix;
+                width *= 1.0 + 0.08 * osc2_mix;
             }
             Waveform::Noise => {
                 width *= 1.0 + 0.12 * osc2_mix;
+            }
+            Waveform::SuperSaw { .. } => {
+                base_damage *= 1.0 + 0.10 * osc2_mix;
+                polyphony_cost += 0.5 * osc2_mix;
+            }
+            Waveform::HardSyncAcid { .. } => {
+                crit_multiplier += 0.20 * osc2_mix;
+                armor_shred += 0.20 * osc2_mix;
+                voice_heat_per_shot += 1.5 * osc2_mix;
             }
         }
 
@@ -172,50 +249,53 @@ impl CompiledPatchStats {
             }
         }
 
-        // FX chain contributions
+        // FX chain contributions (disabled under Act I pure Base Synthesis policy)
         let mut delay_echo_count = 0u8;
         let mut delay_echo_ticks = 0u16;
         let mut delay_echo_decay = 0.0f32;
 
-        for node in fx_chain {
-            match *node {
-                FxNode::DiodeClipper { drive_db } => {
-                    let clean_drive = finite_clamp(drive_db, 0.0, 30.0, 0.0);
-                    let drive_norm = finite_clamp(clean_drive / 18.0, 0.0, 1.5, 0.0);
-                    base_damage *= 1.0 + drive_norm * 0.16;
-                    shield_break_mult += drive_norm * 0.95;
-                    threshold_power += drive_norm * 10.0;
-                    voice_heat_per_shot += drive_norm * 6.0;
-                }
-                FxNode::Bitcrusher { bits, rate_div } => {
-                    let clean_bits = finite_clamp(bits, 2.0, 16.0, 16.0);
-                    let clean_rate = finite_clamp(rate_div, 1.0, 16.0, 1.0);
-                    let crush_norm = finite_clamp((16.0 - clean_bits) / 14.0, 0.0, 1.0, 0.0)
-                        * (1.0 + finite_clamp(clean_rate - 1.0, 0.0, 4.0, 0.0) * 0.12);
-                    armor_shred += crush_norm * 0.45;
-                    shield_break_mult += crush_norm * 0.75;
-                    voice_heat_per_shot += crush_norm * 5.0;
-                }
-                FxNode::StereoPingPongDelay {
-                    time_ms,
-                    feedback,
-                    mix,
-                } => {
-                    let clean_mix = finite_clamp(mix, 0.0, 1.0, 0.0);
-                    let clean_feedback = finite_clamp(feedback, 0.0, 0.95, 0.35);
-                    let clean_time = finite_clamp(time_ms, 40.0, 1200.0, 220.0);
-                    if clean_mix > 0.05 {
-                        delay_echo_count = if clean_feedback >= 0.55 && clean_mix >= 0.40 {
-                            3
-                        } else if clean_feedback >= 0.35 && clean_mix >= 0.24 {
-                            2
-                        } else {
-                            1
-                        };
-                        delay_echo_ticks =
-                            finite_clamp((clean_time / 1000.0) * 120.0, 4.0, 72.0, 24.0).round() as u16;
-                        delay_echo_decay = finite_clamp(clean_feedback, 0.2, 0.72, 0.35);
-                        polyphony_cost += 1.0 + delay_echo_count as f32 * 0.75;
+        if include_fx {
+            for node in fx_chain {
+                match *node {
+                    FxNode::DiodeClipper { drive_db } => {
+                        let clean_drive = finite_clamp(drive_db, 0.0, 30.0, 0.0);
+                        let drive_norm = finite_clamp(clean_drive / 18.0, 0.0, 1.5, 0.0);
+                        base_damage *= 1.0 + drive_norm * 0.16;
+                        shield_break_mult += drive_norm * 0.95;
+                        threshold_power += drive_norm * 10.0;
+                        voice_heat_per_shot += drive_norm * 6.0;
+                    }
+                    FxNode::Bitcrusher { bits, rate_div } => {
+                        let clean_bits = finite_clamp(bits, 2.0, 16.0, 16.0);
+                        let clean_rate = finite_clamp(rate_div, 1.0, 16.0, 1.0);
+                        let crush_norm = finite_clamp((16.0 - clean_bits) / 14.0, 0.0, 1.0, 0.0)
+                            * (1.0 + finite_clamp(clean_rate - 1.0, 0.0, 4.0, 0.0) * 0.12);
+                        armor_shred += crush_norm * 0.45;
+                        shield_break_mult += crush_norm * 0.75;
+                        voice_heat_per_shot += crush_norm * 5.0;
+                    }
+                    FxNode::StereoPingPongDelay {
+                        time_ms,
+                        feedback,
+                        mix,
+                    } => {
+                        let clean_mix = finite_clamp(mix, 0.0, 1.0, 0.0);
+                        let clean_feedback = finite_clamp(feedback, 0.0, 0.95, 0.35);
+                        let clean_time = finite_clamp(time_ms, 40.0, 1200.0, 220.0);
+                        if clean_mix > 0.05 {
+                            delay_echo_count = if clean_feedback >= 0.55 && clean_mix >= 0.40 {
+                                3
+                            } else if clean_feedback >= 0.35 && clean_mix >= 0.24 {
+                                2
+                            } else {
+                                1
+                            };
+                            delay_echo_ticks =
+                                finite_clamp((clean_time / 1000.0) * 120.0, 4.0, 72.0, 24.0).round()
+                                    as u16;
+                            delay_echo_decay = finite_clamp(clean_feedback, 0.2, 0.72, 0.35);
+                            polyphony_cost += 1.0 + delay_echo_count as f32 * 0.75;
+                        }
                     }
                 }
             }
@@ -224,10 +304,13 @@ impl CompiledPatchStats {
         let sustain_ticks = (6.0 + decay_norm * 18.0 + sustain_norm * 18.0).round() as u16;
         let lfo_rate_hz = finite_clamp(lfo.rate_hz, 0.0, 40.0, 1.0);
         let lfo_depth = finite_clamp(lfo.depth, 0.0, 1.0, 0.0);
+        let polyphony_cost = (polyphony_cost * 0.65).max(0.5);
 
         Self {
             slot_type: patch.slot_type,
             primary_waveform,
+            cutoff_hz,
+            release_ms,
             range,
             projectile_speed,
             width,

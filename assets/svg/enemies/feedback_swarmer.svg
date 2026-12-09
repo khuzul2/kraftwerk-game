@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-56 -56 112 96">
+  <!-- Feedback Swarmer (Anchored to 12_EnemyRef_HiPass_Feedback_PhaseLinker) -->
+  <g stroke="#0B0D14" stroke-width="2.4" stroke-linejoin="round">
+    <!-- Articulated Steel Spider Legs -->
+    <polyline points="-18,0 -34,-4 -42,16" fill="none" stroke="#0B0D14" stroke-width="4.5" stroke-linecap="round"/>
+    <polyline points="-18,0 -34,-4 -42,16" fill="none" stroke="#2F3646" stroke-width="2.2" stroke-linecap="round"/>
+    <polyline points="-14,6 -26,10 -28,28" fill="none" stroke="#0B0D14" stroke-width="4.5" stroke-linecap="round"/>
+    <polyline points="-14,6 -26,10 -28,28" fill="none" stroke="#2F3646" stroke-width="2.2" stroke-linecap="round"/>
+    <polyline points="18,0 34,-4 42,16" fill="none" stroke="#0B0D14" stroke-width="4.5" stroke-linecap="round"/>
+    <polyline points="18,0 34,-4 42,16" fill="none" stroke="#1B202C" stroke-width="2.2" stroke-linecap="round"/>
+    <polyline points="14,6 26,10 28,28" fill="none" stroke="#0B0D14" stroke-width="4.5" stroke-linecap="round"/>
+    <polyline points="14,6 26,10 28,28" fill="none" stroke="#1B202C" stroke-width="2.2" stroke-linecap="round"/>
+    <!-- Magenta Feedback Capacitor Needles -->
+    <line x1="-14" y1="-16" x2="-28" y2="-36" stroke="#FF2A85" stroke-width="3.2" stroke-linecap="round"/>
+    <line x1="-22" y1="-8" x2="-38" y2="-22" stroke="#FF2A85" stroke-width="2.8" stroke-linecap="round"/>
+    <line x1="14" y1="-16" x2="28" y2="-36" stroke="#FF2A85" stroke-width="3.2" stroke-linecap="round"/>
+    <line x1="22" y1="-8" x2="38" y2="-22" stroke="#FF2A85" stroke-width="2.8" stroke-linecap="round"/>
+    <!-- Chassis Base -->
+    <polygon points="-22,-4 0,-16 22,-4 0,10" fill="#353D4E"/>
+    <polygon points="-22,-4 0,10 0,20 -22,6" fill="#2A3040"/>
+    <polygon points="0,10 22,-4 22,6 0,20" fill="#1B202C"/>
+    <!-- Dual Copper Inductor Coils -->
+    <rect x="-15" y="-22" width="13" height="16" rx="2" fill="#D97B29"/>
+    <line x1="-15" y1="-17" x2="-2" y2="-17" stroke="#FF9E2C" stroke-width="1.6"/>
+    <line x1="-15" y1="-12" x2="-2" y2="-12" stroke="#FF9E2C" stroke-width="1.6"/>
+    <rect x="2" y="-18" width="13" height="16" rx="2" fill="#B8621D"/>
+    <line x1="2" y1="-13" x2="15" y2="-13" stroke="#FF9E2C" stroke-width="1.6"/>
+    <line x1="2" y1="-8" x2="15" y2="-8" stroke="#FF9E2C" stroke-width="1.6"/>
+    <!-- Glowing Magenta Eyes -->
+    <circle cx="6" cy="11" r="2.4" fill="#FF2A85" stroke="none"/>
+    <circle cx="14" cy="7" r="2.4" fill="#FF2A85" stroke="none"/>
+  </g>
+</svg>

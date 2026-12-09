@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-72 -48 144 96">
+  <!-- Hi-Pass Drone (Anchored to 12_EnemyRef_HiPass_Feedback_PhaseLinker) -->
+  <g stroke="#0B0D14" stroke-width="2.6" stroke-linejoin="round">
+    <!-- Four Cyan High-Pass Fin Tips -->
+    <polygon points="-58,-24 -42,-16 -46,-10 -66,-22" fill="#00F5D4"/>
+    <polygon points="58,-24 42,-16 46,-10 66,-22" fill="#00F5D4"/>
+    <polygon points="-58,24 -42,14 -36,20 -54,32" fill="#00F5D4"/>
+    <polygon points="58,24 42,14 36,20 54,32" fill="#00F5D4"/>
+    <!-- Matte-Black Quad-Wing X-Frame -->
+    <polygon points="-48,-18 -14,-10 0,-18 14,-10 48,-18 38,-4 22,2 44,18 28,24 8,10 0,16 -8,10 -28,24 -44,18 -22,2 -38,-4" fill="#2A3040"/>
+    <!-- Hard Cel-Shadow Right Half -->
+    <polygon points="0,-18 14,-10 48,-18 38,-4 22,2 44,18 28,24 8,10 0,16" fill="#1B202C"/>
+    <!-- Underbelly Chassis & Copper Wires -->
+    <ellipse cx="0" cy="8" rx="14" ry="7" fill="#151926"/>
+    <!-- Central Tweeter Dome Housing -->
+    <ellipse cx="0" cy="-2" rx="16" ry="9.5" fill="#3A4254"/>
+    <ellipse cx="0" cy="-3" rx="11" ry="6.2" fill="#121624" stroke="#00F5D4" stroke-width="2"/>
+    <ellipse cx="-2" cy="-5" rx="4.5" ry="2.4" fill="#00F5D4" stroke="none" opacity="0.85"/>
+    <!-- High-Frequency Cyan Crackles -->
+    <polyline points="-18,-14 -8,-8 0,-15 9,-8 18,-14" fill="none" stroke="#00F5D4" stroke-width="1.8"/>
+  </g>
+</svg>

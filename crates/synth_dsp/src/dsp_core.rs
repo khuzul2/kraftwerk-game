@@ -5,17 +5,20 @@
 //! - Per-voice PolyBLEP oscillators, TB-303 slide, 4-pole ZDF ladder filter, ADSR, LFO.
 //! - Per-slot FX bus: Diode Clipper, Bitcrusher, pre-allocated Stereo Ping-Pong Delay.
 //! - Berlin techno backing generator (kick, dark sub-drone, hi-hat) synced to `BackingPulse`.
+//! - 11-instrument pre-allocated Drum Machine (`DrumRack`) triggered by `TriggerDrum`.
+//! - 4 independent smoothed volume buses (`master`, `synth`, `music`, `sfx`) + Pause Muffle LP.
+//! - Subtle Berlin Rain & Hirajoshi dark pad studio ambience (`AmbienceEngine`).
 //! - Fixed-pool procedural SFX synthesizer for all [`DspSfx`] gameplay events.
 //! - Perceptual mastering bus (sidechain ducking, high-shelf tamer, brickwall `tanh` limiter).
 //! - Pre-allocated 256-point `rustfft` analyzer publishing [`AudioTelemetry`] wait-free.
 
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::{FRAC_1_SQRT_2, PI, TAU};
 use std::sync::Arc;
 
-use game_data::{DarkScale, LfoTarget, Waveform, midi_to_hz};
+use game_data::{DarkScale, DrumInstrument, LfoTarget, midi_to_hz};
 use rustfft::{Fft, FftPlanner, num_complex::Complex};
 
-use crate::params::{DspMessage, DspSfx, SlotSynthParams};
+use crate::params::{DspMessage, DspSfx, SlotSynthParams, WaveformTag};
 use crate::telemetry::{AudioTelemetry, FFT_BINS, WAVEFORM_SAMPLES};
 
 /// Number of Portable Rack slots (`SubBass`, `LeadArp`, `PadTexture`, `PercTrigger`).
@@ -48,14 +51,6 @@ fn finite_clamp(x: f32, min: f32, max: f32, fallback: f32) -> f32 {
 }
 
 #[inline(always)]
-fn waveform_pw(w: Waveform) -> f32 {
-    match w {
-        Waveform::Square { pulse_width } => finite_clamp(pulse_width, 0.05, 0.95, 0.5),
-        _ => 0.5,
-    }
-}
-
-#[inline(always)]
 fn poly_blep(t: f32, dt: f32) -> f32 {
     if dt <= 0.0 || dt >= 0.5 {
         return 0.0;
@@ -72,6 +67,16 @@ fn poly_blep(t: f32, dt: f32) -> f32 {
 }
 
 #[inline(always)]
+fn poly_square(phase: f32, dt: f32, pw: f32) -> f32 {
+    let raw = if phase < pw { 1.0 } else { -1.0 };
+    let mut shifted = phase - pw;
+    if shifted < 0.0 {
+        shifted += 1.0;
+    }
+    raw + poly_blep(phase, dt) - poly_blep(shifted, dt)
+}
+
+#[inline(always)]
 fn xorshift32(state: &mut u32) -> f32 {
     let mut x = *state;
     if x == 0 {
@@ -85,28 +90,151 @@ fn xorshift32(state: &mut u32) -> f32 {
     (x as f32) * (2.0 / u32::MAX as f32) - 1.0
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct Svf2Pole {
+    ic1eq: f32,
+    ic2eq: f32,
+}
+
+impl Svf2Pole {
+    #[inline(always)]
+    fn step(&mut self, x: f32, fc: f32, q: f32, sample_rate: f32, inv_sr: f32) -> (f32, f32, f32) {
+        let safe_fc = fc.clamp(25.0, sample_rate * 0.44);
+        let g = (PI * safe_fc * inv_sr).tan();
+        let k = 1.0 / q.max(0.5);
+        let a1 = 1.0 / (1.0 + g * (g + k));
+        let a2 = g * a1;
+        let a3 = g * a2;
+
+        let v3 = x - self.ic2eq;
+        let v1 = a1 * self.ic1eq + a2 * v3;
+        let v2 = self.ic2eq + a2 * self.ic1eq + a3 * v3;
+        self.ic1eq = flush_denormal(2.0 * v1 - self.ic1eq);
+        self.ic2eq = flush_denormal(2.0 * v2 - self.ic2eq);
+
+        let lp = v2;
+        let bp = k * v1;
+        let hp = x - k * v1 - v2;
+        (lp, bp, hp)
+    }
+
+    #[inline(always)]
+    fn process_lp(&mut self, x: f32, fc: f32, q: f32, sample_rate: f32, inv_sr: f32) -> f32 {
+        self.step(x, fc, q, sample_rate, inv_sr).0
+    }
+
+    #[inline(always)]
+    fn process_bp(&mut self, x: f32, fc: f32, q: f32, sample_rate: f32, inv_sr: f32) -> f32 {
+        self.step(x, fc, q, sample_rate, inv_sr).1
+    }
+
+    #[inline(always)]
+    fn process_hp(&mut self, x: f32, fc: f32, q: f32, sample_rate: f32, inv_sr: f32) -> f32 {
+        self.step(x, fc, q, sample_rate, inv_sr).2
+    }
+}
+
 #[inline(always)]
-fn eval_osc(
-    waveform: Waveform,
-    phase: f32,
+#[allow(clippy::too_many_arguments)]
+fn eval_osc_channel(
+    tag: WaveformTag,
+    phase: &mut f32,
+    extra_a: &mut f32,
+    extra_b: &mut f32,
+    sub_phase: &mut f32,
     dt: f32,
-    smoothed_pw: f32,
-    pw_mod: f32,
+    param: f32,
+    pw_lfo: f32,
+    lfo_val: f32,
+    lfo_depth: f32,
+    filter_env: f32,
     rng: &mut u32,
 ) -> f32 {
-    match waveform {
-        Waveform::Sine => (phase * TAU).sin(),
-        Waveform::Sawtooth => (2.0 * phase - 1.0) - poly_blep(phase, dt),
-        Waveform::Square { .. } => {
-            let pw = (smoothed_pw + pw_mod).clamp(0.05, 0.95);
-            let raw = if phase < pw { 1.0 } else { -1.0 };
-            let mut shifted = phase - pw;
-            if shifted < 0.0 {
-                shifted += 1.0;
+    if !phase.is_finite() {
+        *phase = 0.0;
+    }
+    if !extra_a.is_finite() {
+        *extra_a = 0.0;
+    }
+    if !extra_b.is_finite() {
+        *extra_b = 0.0;
+    }
+    if !sub_phase.is_finite() {
+        *sub_phase = 0.0;
+    }
+
+    *sub_phase += 0.5 * dt;
+    if *sub_phase >= 1.0 {
+        *sub_phase -= 1.0;
+    }
+
+    if tag == WaveformTag::HardSyncAcid {
+        let base_ratio = finite_clamp(param, 1.0, 12.0, 2.5);
+        let sync_ratio =
+            (base_ratio + filter_env * 2.4 + lfo_val * lfo_depth * 1.6).clamp(1.0, 14.0);
+        let slave_dt = (dt * sync_ratio).min(0.45);
+        let next_master = *phase + dt;
+        if next_master >= 1.0 {
+            let wrapped_frac = ((next_master - 1.0) / dt.max(1e-6)).clamp(0.0, 1.0);
+            *phase = next_master - 1.0;
+            *extra_a = (wrapped_frac * slave_dt).fract();
+        } else {
+            *phase = next_master;
+            *extra_a += slave_dt;
+            if *extra_a >= 1.0 {
+                *extra_a -= 1.0;
             }
-            raw + poly_blep(phase, dt) - poly_blep(shifted, dt)
         }
-        Waveform::Noise => xorshift32(rng),
+        let slave_saw = (2.0 * *extra_a - 1.0) - poly_blep(*extra_a, slave_dt);
+        let master_fund = (2.0 * *phase - 1.0) - poly_blep(*phase, dt);
+        return 0.80 * slave_saw + 0.22 * master_fund;
+    }
+
+    *phase += dt;
+    if *phase >= 1.0 {
+        *phase -= 1.0;
+    }
+
+    match tag {
+        WaveformTag::Sine => (*phase * TAU).sin(),
+        WaveformTag::Sawtooth => (2.0 * *phase - 1.0) - poly_blep(*phase, dt),
+        WaveformTag::Square => {
+            let pw = (param + pw_lfo).clamp(0.05, 0.95);
+            poly_square(*phase, dt, pw)
+        }
+        WaveformTag::TriangleSub => {
+            let tri = 1.0 - 4.0 * (*phase - 0.5).abs();
+            let sub = (*sub_phase * TAU).sin();
+            0.78 * tri + 0.30 * sub
+        }
+        WaveformTag::PwmSquare => {
+            // Built-in rich LFO pulse-width modulation plus explicit PulseWidth LFO depth
+            let auto_pwm = lfo_val * (0.26 + 0.14 * lfo_depth);
+            let pw = (param + auto_pwm + pw_lfo).clamp(0.06, 0.94);
+            poly_square(*phase, dt, pw)
+        }
+        WaveformTag::Noise => xorshift32(rng),
+        WaveformTag::SuperSaw => {
+            let spread_cents = finite_clamp(param, 0.0, 100.0, 18.0);
+            let ratio = 2.0_f32.powf(spread_cents / 1200.0);
+            let dt_lo = (dt / ratio).clamp(0.0, 0.45);
+            let dt_hi = (dt * ratio).clamp(0.0, 0.45);
+
+            *extra_a += dt_lo;
+            if *extra_a >= 1.0 {
+                *extra_a -= 1.0;
+            }
+            *extra_b += dt_hi;
+            if *extra_b >= 1.0 {
+                *extra_b -= 1.0;
+            }
+
+            let s0 = (2.0 * *phase - 1.0) - poly_blep(*phase, dt);
+            let sa = (2.0 * *extra_a - 1.0) - poly_blep(*extra_a, dt_lo);
+            let sb = (2.0 * *extra_b - 1.0) - poly_blep(*extra_b, dt_hi);
+            (s0 + 0.85 * sa + 0.85 * sb) * 0.44
+        }
+        WaveformTag::HardSyncAcid => unreachable!(),
     }
 }
 
@@ -131,8 +259,8 @@ struct VoiceRenderCtx {
     smoothed_cutoff: f32,
     smoothed_q: f32,
     smoothed_osc2_mix: f32,
-    smoothed_osc1_pw: f32,
-    smoothed_osc2_pw: f32,
+    smoothed_osc1_param: f32,
+    smoothed_osc2_param: f32,
     smoothed_lfo_depth: f32,
     lfo_val: f32,
     sample_rate: f32,
@@ -146,6 +274,12 @@ struct Voice {
     age_samples: u64,
     phase1: f32,
     phase2: f32,
+    phase_extra_a: f32,
+    phase_extra_b: f32,
+    phase2_extra_a: f32,
+    phase2_extra_b: f32,
+    sub_phase1: f32,
+    sub_phase2: f32,
     current_hz: f32,
     target_hz: f32,
     slide_active: bool,
@@ -171,6 +305,12 @@ impl Voice {
             age_samples: 0,
             phase1: 0.0,
             phase2: 0.0,
+            phase_extra_a: 0.33,
+            phase_extra_b: 0.67,
+            phase2_extra_a: 0.25,
+            phase2_extra_b: 0.75,
+            sub_phase1: 0.0,
+            sub_phase2: 0.0,
             current_hz: 110.0,
             target_hz: 110.0,
             slide_active: false,
@@ -310,37 +450,34 @@ impl Voice {
         let dt1 = f1 * ctx.inv_sr;
         let dt2 = f2 * ctx.inv_sr;
 
-        if !self.phase1.is_finite() {
-            self.phase1 = 0.0;
-        }
-        if !self.phase2.is_finite() {
-            self.phase2 = 0.0;
-        }
-        self.phase1 += dt1;
-        if self.phase1 >= 1.0 {
-            self.phase1 -= 1.0;
-        }
-        self.phase2 += dt2;
-        if self.phase2 >= 1.0 {
-            self.phase2 -= 1.0;
-        }
-
         let osc1_mix = finite_clamp(params.osc1_mix, 0.0, 2.0, 1.0);
         let osc2_mix = ctx.smoothed_osc2_mix;
-        let s1 = eval_osc(
+        let s1 = eval_osc_channel(
             params.osc1_waveform,
-            self.phase1,
+            &mut self.phase1,
+            &mut self.phase_extra_a,
+            &mut self.phase_extra_b,
+            &mut self.sub_phase1,
             dt1,
-            ctx.smoothed_osc1_pw,
+            ctx.smoothed_osc1_param,
             pw_lfo,
+            ctx.lfo_val,
+            ctx.smoothed_lfo_depth,
+            self.filter_env_level,
             &mut self.rng_state,
         ) * osc1_mix;
-        let s2 = eval_osc(
+        let s2 = eval_osc_channel(
             params.osc2_waveform,
-            self.phase2,
+            &mut self.phase2,
+            &mut self.phase2_extra_a,
+            &mut self.phase2_extra_b,
+            &mut self.sub_phase2,
             dt2,
-            ctx.smoothed_osc2_pw,
+            ctx.smoothed_osc2_param,
             pw_lfo,
+            ctx.lfo_val,
+            ctx.smoothed_lfo_depth,
+            self.filter_env_level,
             &mut self.rng_state,
         ) * osc2_mix;
 
@@ -532,8 +669,8 @@ struct SlotState {
     smoothed_drive_db: f32,
     smoothed_delay_mix: f32,
     smoothed_osc2_mix: f32,
-    smoothed_osc1_pw: f32,
-    smoothed_osc2_pw: f32,
+    smoothed_osc1_param: f32,
+    smoothed_osc2_param: f32,
     smoothed_lfo_depth: f32,
     smoothed_delay_time_ms: f32,
     smoothed_delay_feedback: f32,
@@ -567,8 +704,8 @@ impl SlotState {
             smoothed_drive_db: params.diode_drive_db,
             smoothed_delay_mix: params.delay_mix,
             smoothed_osc2_mix: params.osc2_mix,
-            smoothed_osc1_pw: waveform_pw(params.osc1_waveform),
-            smoothed_osc2_pw: waveform_pw(params.osc2_waveform),
+            smoothed_osc1_param: params.osc1_param,
+            smoothed_osc2_param: params.osc2_param,
             smoothed_lfo_depth: params.lfo_depth,
             smoothed_delay_time_ms: params.delay_time_ms,
             smoothed_delay_feedback: params.delay_feedback,
@@ -633,6 +770,12 @@ impl SlotState {
             if was_idle {
                 v.phase1 = 0.0;
                 v.phase2 = 0.0;
+                v.phase_extra_a = 0.33;
+                v.phase_extra_b = 0.67;
+                v.phase2_extra_a = 0.25;
+                v.phase2_extra_b = 0.75;
+                v.sub_phase1 = 0.0;
+                v.sub_phase2 = 0.0;
                 v.s1 = 0.0;
                 v.s2 = 0.0;
                 v.s3 = 0.0;
@@ -655,19 +798,11 @@ struct BackingEngine {
     scale: DarkScale,
     intensity: f32,
     half_time: bool,
-    // Kick state
-    kick_active: bool,
-    kick_phase: f32,
-    kick_env: f32,
-    kick_pitch_env: f32,
-    // Hi-hat state
-    hat_env: f32,
-    hat_hp_prev: f32,
-    hat_hp_in_prev: f32,
     // Dark sub-drone state
     drone_phase: f32,
+    drone_fifth_phase: f32,
     drone_lp: f32,
-    rng_state: u32,
+    smoothed_level: f32,
 }
 
 impl BackingEngine {
@@ -678,96 +813,685 @@ impl BackingEngine {
             scale: DarkScale::Hirajoshi,
             intensity: 0.0,
             half_time: false,
-            kick_active: false,
-            kick_phase: 0.0,
-            kick_env: 0.0,
-            kick_pitch_env: 0.0,
-            hat_env: 0.0,
-            hat_hp_prev: 0.0,
-            hat_hp_in_prev: 0.0,
             drone_phase: 0.0,
+            drone_fifth_phase: 0.0,
             drone_lp: 0.0,
-            rng_state: 0xDEAD_BEEF,
+            smoothed_level: 0.0,
         }
     }
 
-    fn trigger_pulse(&mut self, beat_in_bar: u8, is_half_time: bool) {
+    fn trigger_pulse(&mut self, _beat_in_bar: u8, is_half_time: bool) {
         self.half_time = is_half_time;
-        let kick_hit = if is_half_time {
-            beat_in_bar.is_multiple_of(2)
+    }
+
+    #[inline]
+    fn process_sample(&mut self, sample_rate: f32, inv_sr: f32) -> (f32, f32, f32) {
+        // Strictly a warm dark-scale harmonic sub-drone bed (0.0 when intensity <= 0.12
+        // in quiet menus/Studio) so the player's 4-Bar DrumRack owns 100% of the beat.
+        let target_norm = if self.intensity.is_finite() && self.intensity > 0.12 {
+            ((self.intensity - 0.12) / 0.88).clamp(0.0, 1.0)
         } else {
-            true
+            0.0
         };
-        if kick_hit {
-            self.kick_active = true;
-            self.kick_phase = 0.0;
-            self.kick_env = 1.0;
-            self.kick_pitch_env = 1.0;
+        let level_coeff = 1.0 - (-1.0 / (0.040 * sample_rate)).exp();
+        self.smoothed_level = flush_denormal(
+            self.smoothed_level + (target_norm - self.smoothed_level) * level_coeff,
+        );
+
+        let mut drone_out = 0.0;
+        if self.smoothed_level > 1e-4 {
+            let root_hz = midi_to_hz(self.root_midi.clamp(24, 60) as f32).min(160.0);
+            let fifth_midi = self.scale.quantize_degree(self.root_midi.clamp(24, 60), 4, 0);
+            let fifth_hz = midi_to_hz(fifth_midi as f32).min(240.0);
+
+            let dt = root_hz * inv_sr;
+            let dt_fifth = fifth_hz * inv_sr;
+            self.drone_phase = (self.drone_phase + dt).fract();
+            self.drone_fifth_phase = (self.drone_fifth_phase + dt_fifth).fract();
+
+            let saw = (2.0 * self.drone_phase - 1.0) - poly_blep(self.drone_phase, dt);
+            let sine = (self.drone_phase * TAU).sin();
+            let fifth_sine = (self.drone_fifth_phase * TAU).sin();
+            let raw = 0.58 * sine + 0.27 * saw + 0.15 * fifth_sine;
+
+            let drone_alpha = (1.0 - (-TAU * 195.0 * inv_sr).exp()).clamp(0.002, 0.35);
+            self.drone_lp = flush_denormal(self.drone_lp + drone_alpha * (raw - self.drone_lp));
+            drone_out = self.drone_lp * (self.smoothed_level * 0.085);
         }
-        if !is_half_time || beat_in_bar % 2 == 1 {
-            self.hat_env = 0.45 + 0.35 * self.intensity.clamp(0.0, 1.0);
+
+        let _ = self.bpm;
+        (drone_out, drone_out, 0.0)
+    }
+}
+
+#[inline(always)]
+fn pan_stereo(mono: f32, pan: f32) -> (f32, f32) {
+    let pan_l = ((1.0 - pan) * 0.5).clamp(0.0, 1.0).sqrt();
+    let pan_r = ((1.0 + pan) * 0.5).clamp(0.0, 1.0).sqrt();
+    (mono * pan_l, mono * pan_r)
+}
+
+#[inline(always)]
+fn step_metallic_bank(phases: &mut [f32; 6], freqs: &[f32; 6], inv_sr: f32) -> f32 {
+    let mut sum = 0.0;
+    for i in 0..6 {
+        let dt = (freqs[i] * inv_sr).min(0.45);
+        phases[i] += dt;
+        if phases[i] >= 1.0 {
+            phases[i] -= 1.0;
+        }
+        sum += poly_square(phases[i], dt, 0.5);
+    }
+    sum * (1.0 / 6.0)
+}
+
+const HAT_FREQS: [f32; 6] = [205.3, 304.4, 369.6, 522.7, 540.0, 800.0];
+const CYMBAL_FREQS: [f32; 6] = [280.0, 415.0, 562.0, 745.0, 910.0, 1280.0];
+
+#[derive(Debug, Clone, Copy, Default)]
+struct PitchDrumVoice {
+    active: bool,
+    phase: f32,
+    env: f32,
+    pitch_env: f32,
+    click_env: f32,
+    vel: f32,
+    elapsed: f32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct MetallicVoice {
+    active: bool,
+    phases: [f32; 6],
+    ping_phase: f32,
+    env: f32,
+    ping_env: f32,
+    vel: f32,
+    elapsed: f32,
+    choking: bool,
+    filter_l: Svf2Pole,
+    filter_r: Svf2Pole,
+}
+
+/// 11-instrument pre-allocated, zero-allocation Berlin Drum Machine (`DrumRack`).
+struct DrumRack {
+    kick: PitchDrumVoice,
+    sub_tom: PitchDrumVoice,
+    // Snare
+    snare_active: bool,
+    snare_phase: f32,
+    snare_env: f32,
+    snare_noise_env: f32,
+    snare_pitch_env: f32,
+    snare_vel: f32,
+    snare_elapsed: f32,
+    snare_bp: Svf2Pole,
+    // Hats & cymbals
+    closed_hat: MetallicVoice,
+    open_hat: MetallicVoice,
+    ride: MetallicVoice,
+    crash: MetallicVoice,
+    // Rimshot
+    rim_active: bool,
+    rim_phase_lo: f32,
+    rim_phase_hi: f32,
+    rim_env: f32,
+    rim_click_env: f32,
+    rim_vel: f32,
+    // Cowbell 808
+    cow_active: bool,
+    cow_phase_a: f32,
+    cow_phase_b: f32,
+    cow_env: f32,
+    cow_snap_env: f32,
+    cow_vel: f32,
+    cow_bp: Svf2Pole,
+    // Clap 909
+    clap_active: bool,
+    clap_elapsed: f32,
+    clap_tail_env: f32,
+    clap_vel: f32,
+    clap_bp_l: Svf2Pole,
+    clap_bp_r: Svf2Pole,
+    // Metallic Clank (FM anvil)
+    clank_active: bool,
+    clank_carrier_phase: f32,
+    clank_mod_phase: f32,
+    clank_env: f32,
+    clank_vel: f32,
+    clank_bp: Svf2Pole,
+    // Shared noise generators
+    rng_a: u32,
+    rng_b: u32,
+}
+
+impl DrumRack {
+    fn new() -> Self {
+        Self {
+            kick: PitchDrumVoice::default(),
+            sub_tom: PitchDrumVoice::default(),
+            snare_active: false,
+            snare_phase: 0.0,
+            snare_env: 0.0,
+            snare_noise_env: 0.0,
+            snare_pitch_env: 0.0,
+            snare_vel: 0.0,
+            snare_elapsed: 0.0,
+            snare_bp: Svf2Pole::default(),
+            closed_hat: MetallicVoice::default(),
+            open_hat: MetallicVoice::default(),
+            ride: MetallicVoice::default(),
+            crash: MetallicVoice::default(),
+            rim_active: false,
+            rim_phase_lo: 0.0,
+            rim_phase_hi: 0.0,
+            rim_env: 0.0,
+            rim_click_env: 0.0,
+            rim_vel: 0.0,
+            cow_active: false,
+            cow_phase_a: 0.0,
+            cow_phase_b: 0.0,
+            cow_env: 0.0,
+            cow_snap_env: 0.0,
+            cow_vel: 0.0,
+            cow_bp: Svf2Pole::default(),
+            clap_active: false,
+            clap_elapsed: 0.0,
+            clap_tail_env: 0.0,
+            clap_vel: 0.0,
+            clap_bp_l: Svf2Pole::default(),
+            clap_bp_r: Svf2Pole::default(),
+            clank_active: false,
+            clank_carrier_phase: 0.0,
+            clank_mod_phase: 0.0,
+            clank_env: 0.0,
+            clank_vel: 0.0,
+            clank_bp: Svf2Pole::default(),
+            rng_a: 0xBADC_0FFE,
+            rng_b: 0xFACE_B00C,
+        }
+    }
+
+    fn trigger(&mut self, instrument: DrumInstrument, velocity: f32) {
+        let vel = finite_clamp(velocity, 0.05, 1.5, 0.9);
+        match instrument {
+            DrumInstrument::Kick => {
+                self.kick.active = true;
+                self.kick.phase = 0.0;
+                self.kick.env = 1.0;
+                self.kick.pitch_env = 1.0;
+                self.kick.click_env = 1.0;
+                self.kick.vel = vel;
+                self.kick.elapsed = 0.0;
+            }
+            DrumInstrument::Snare => {
+                self.snare_active = true;
+                self.snare_phase = 0.0;
+                self.snare_env = 1.0;
+                self.snare_noise_env = 1.0;
+                self.snare_pitch_env = 1.0;
+                self.snare_vel = vel;
+                self.snare_elapsed = 0.0;
+            }
+            DrumInstrument::ClosedHat => {
+                self.closed_hat.active = true;
+                self.closed_hat.env = 1.0;
+                self.closed_hat.vel = vel;
+                self.closed_hat.elapsed = 0.0;
+                self.closed_hat.choking = false;
+                // Cleanly choke open hi-hat
+                if self.open_hat.active {
+                    self.open_hat.choking = true;
+                }
+            }
+            DrumInstrument::OpenHat => {
+                self.open_hat.active = true;
+                self.open_hat.env = 1.0;
+                self.open_hat.vel = vel;
+                self.open_hat.elapsed = 0.0;
+                self.open_hat.choking = false;
+            }
+            DrumInstrument::Rimshot => {
+                self.rim_active = true;
+                self.rim_phase_lo = 0.0;
+                self.rim_phase_hi = 0.0;
+                self.rim_env = 1.0;
+                self.rim_click_env = 1.0;
+                self.rim_vel = vel;
+            }
+            DrumInstrument::Cowbell808 => {
+                self.cow_active = true;
+                self.cow_phase_a = 0.0;
+                self.cow_phase_b = 0.0;
+                self.cow_env = 1.0;
+                self.cow_snap_env = 1.0;
+                self.cow_vel = vel;
+            }
+            DrumInstrument::Clap909 => {
+                self.clap_active = true;
+                self.clap_elapsed = 0.0;
+                self.clap_tail_env = 1.0;
+                self.clap_vel = vel;
+            }
+            DrumInstrument::RideCymbal => {
+                self.ride.active = true;
+                self.ride.env = 1.0;
+                self.ride.ping_env = 1.0;
+                self.ride.ping_phase = 0.0;
+                self.ride.vel = vel;
+                self.ride.elapsed = 0.0;
+            }
+            DrumInstrument::CrashCymbal => {
+                self.crash.active = true;
+                self.crash.env = 1.0;
+                self.crash.vel = vel;
+                self.crash.elapsed = 0.0;
+            }
+            DrumInstrument::MetallicClank => {
+                self.clank_active = true;
+                self.clank_carrier_phase = 0.0;
+                self.clank_mod_phase = 0.0;
+                self.clank_env = 1.0;
+                self.clank_vel = vel;
+            }
+            DrumInstrument::SubTom808 => {
+                self.sub_tom.active = true;
+                self.sub_tom.phase = 0.0;
+                self.sub_tom.env = 1.0;
+                self.sub_tom.pitch_env = 1.0;
+                self.sub_tom.vel = vel;
+                self.sub_tom.elapsed = 0.0;
+            }
         }
     }
 
     #[inline]
     fn process_sample(&mut self, sample_rate: f32, inv_sr: f32) -> (f32, f32, f32) {
-        let mut kick_out = 0.0;
-        let mut kick_sidechain = 0.0;
+        let mut out_l = 0.0_f32;
+        let mut out_r = 0.0_f32;
+        let mut sidechain = 0.0_f32;
 
-        if self.kick_active {
-            let sweep_hz = 46.0 + 98.0 * self.kick_pitch_env;
-            self.kick_phase += sweep_hz * inv_sr;
-            if self.kick_phase >= 1.0 {
-                self.kick_phase -= 1.0;
-            }
-            let body = (self.kick_phase * TAU).sin();
-            kick_out = (body * self.kick_env * 1.25).tanh() * 0.38;
-            kick_sidechain = self.kick_env;
+        // 1. Berlin 909/808 Kick (165 Hz -> 44 Hz + click + warm saturation)
+        if self.kick.active {
+            let sweep_hz = 44.0 + 121.0 * self.kick.pitch_env;
+            self.kick.phase = (self.kick.phase + sweep_hz * inv_sr).fract();
+            let atk = (self.kick.elapsed * 2000.0).min(1.0);
+            let body = (self.kick.phase * TAU).sin() * self.kick.env;
+            let click_noise = xorshift32(&mut self.rng_a);
+            let click = ((self.kick.phase * TAU * 4.5).sin() * 0.65 + click_noise * 0.35)
+                * self.kick.click_env
+                * 0.36;
+            let s = ((body * 1.45 + click) * atk).tanh() * 0.56 * self.kick.vel;
+            out_l += s;
+            out_r += s;
+            sidechain = sidechain.max(self.kick.env * self.kick.vel.min(1.0));
 
-            let pitch_decay = (-1.0 / (0.042 * sample_rate)).exp();
-            let amp_decay = (-1.0 / (0.145 * sample_rate)).exp();
-            self.kick_pitch_env = flush_denormal(self.kick_pitch_env * pitch_decay);
-            self.kick_env = flush_denormal(self.kick_env * amp_decay);
-            if self.kick_env < 1e-4 {
-                self.kick_active = false;
-                self.kick_env = 0.0;
+            self.kick.elapsed += inv_sr;
+            self.kick.pitch_env =
+                flush_denormal(self.kick.pitch_env * (-1.0 / (0.036 * sample_rate)).exp());
+            self.kick.click_env =
+                flush_denormal(self.kick.click_env * (-1.0 / (0.0018 * sample_rate)).exp());
+            self.kick.env =
+                flush_denormal(self.kick.env * (-1.0 / (0.165 * sample_rate)).exp());
+            if self.kick.env < 1e-4 {
+                self.kick.active = false;
+                self.kick.env = 0.0;
             }
         }
 
-        // Crisp Berlin offbeat / pulse hi-hat (sample-rate-scaled HP ~1.25 kHz)
-        let mut hat_out = 0.0;
-        if self.hat_env > 1e-4 && self.intensity > 0.01 {
-            let noise = xorshift32(&mut self.rng_state);
-            let hp_alpha = (-TAU * 1250.0 * inv_sr).exp().clamp(0.4, 0.96);
-            let hp = hp_alpha * (self.hat_hp_prev + noise - self.hat_hp_in_prev);
-            self.hat_hp_in_prev = noise;
-            self.hat_hp_prev = flush_denormal(hp);
-            hat_out = hp * self.hat_env * self.intensity.clamp(0.0, 1.0) * 0.09;
-            let hat_decay = (-1.0 / (0.028 * sample_rate)).exp();
-            self.hat_env = flush_denormal(self.hat_env * hat_decay);
-        }
+        // 2. Analog Snare (195 Hz -> 120 Hz body + 1850 Hz band-passed noise)
+        if self.snare_active {
+            let body_hz = 120.0 + 75.0 * self.snare_pitch_env;
+            self.snare_phase = (self.snare_phase + body_hz * inv_sr).fract();
+            let body = (self.snare_phase * TAU).sin() * self.snare_env * 0.62;
+            let raw_noise = xorshift32(&mut self.rng_a);
+            let bp_noise =
+                self.snare_bp
+                    .process_bp(raw_noise, 1850.0, 1.25, sample_rate, inv_sr);
+            let atk = (self.snare_elapsed * 2000.0).min(1.0);
+            let s = ((body + bp_noise * self.snare_noise_env * 0.90) * atk).tanh()
+                * 0.48
+                * self.snare_vel;
+            out_l += s;
+            out_r += s;
 
-        // Subtle dark root sub-drone scaled by zone intensity (sample-rate-scaled LP ~195 Hz)
-        let mut drone_out = 0.0;
-        if self.intensity > 0.02 {
-            let root_hz = midi_to_hz(self.root_midi.clamp(24, 60) as f32).min(160.0);
-            let dt = root_hz * inv_sr;
-            self.drone_phase += dt;
-            if self.drone_phase >= 1.0 {
-                self.drone_phase -= 1.0;
+            self.snare_elapsed += inv_sr;
+            self.snare_pitch_env =
+                flush_denormal(self.snare_pitch_env * (-1.0 / (0.025 * sample_rate)).exp());
+            self.snare_env =
+                flush_denormal(self.snare_env * (-1.0 / (0.072 * sample_rate)).exp());
+            self.snare_noise_env =
+                flush_denormal(self.snare_noise_env * (-1.0 / (0.125 * sample_rate)).exp());
+            if self.snare_noise_env < 1e-4 && self.snare_env < 1e-4 {
+                self.snare_active = false;
             }
-            let saw = (2.0 * self.drone_phase - 1.0) - poly_blep(self.drone_phase, dt);
-            let sine = (self.drone_phase * TAU).sin();
-            let raw = 0.65 * sine + 0.35 * saw;
-            let drone_alpha = (1.0 - (-TAU * 195.0 * inv_sr).exp()).clamp(0.002, 0.35);
-            self.drone_lp = flush_denormal(self.drone_lp + drone_alpha * (raw - self.drone_lp));
-            let level = (self.intensity.clamp(0.0, 1.0) * 0.09) * (1.0 - 0.55 * kick_sidechain);
-            drone_out = self.drone_lp * level;
         }
 
-        let _ = (self.bpm, self.scale);
-        let sum = kick_out + hat_out + drone_out;
-        (sum, sum, kick_sidechain)
+        // 3. Closed Hi-Hat (6-osc metallic + noise, HP ~6.8 kHz, 35 ms decay)
+        if self.closed_hat.active {
+            let metal = step_metallic_bank(&mut self.closed_hat.phases, &HAT_FREQS, inv_sr);
+            let raw = metal * 0.72 + xorshift32(&mut self.rng_a) * 0.35;
+            let hp = self
+                .closed_hat
+                .filter_l
+                .process_hp(raw, 6800.0, 0.85, sample_rate, inv_sr);
+            let atk = (self.closed_hat.elapsed * 2000.0).min(1.0);
+            let mono = hp * self.closed_hat.env * atk * 0.32 * self.closed_hat.vel;
+            let (l, r) = pan_stereo(mono, 0.16);
+            out_l += l;
+            out_r += r;
+
+            self.closed_hat.elapsed += inv_sr;
+            self.closed_hat.env =
+                flush_denormal(self.closed_hat.env * (-1.0 / (0.035 * sample_rate)).exp());
+            if self.closed_hat.env < 1e-4 {
+                self.closed_hat.active = false;
+            }
+        }
+
+        // 4. Open Hi-Hat (same shimmer, 260 ms decay, choked cleanly by ClosedHat)
+        if self.open_hat.active {
+            let metal = step_metallic_bank(&mut self.open_hat.phases, &HAT_FREQS, inv_sr);
+            let raw = metal * 0.72 + xorshift32(&mut self.rng_b) * 0.35;
+            let hp = self
+                .open_hat
+                .filter_l
+                .process_hp(raw, 6400.0, 0.85, sample_rate, inv_sr);
+            let atk = (self.open_hat.elapsed * 1400.0).min(1.0);
+            let mono = hp * self.open_hat.env * atk * 0.30 * self.open_hat.vel;
+            let (l, r) = pan_stereo(mono, 0.22);
+            out_l += l;
+            out_r += r;
+
+            self.open_hat.elapsed += inv_sr;
+            let tau = if self.open_hat.choking { 0.003 } else { 0.260 };
+            self.open_hat.env =
+                flush_denormal(self.open_hat.env * (-1.0 / (tau * sample_rate)).exp());
+            if self.open_hat.env < 1e-4 {
+                self.open_hat.active = false;
+                self.open_hat.choking = false;
+            }
+        }
+
+        // 5. Rimshot (450 Hz + 1650 Hz woody resonant knock)
+        if self.rim_active {
+            self.rim_phase_lo = (self.rim_phase_lo + 450.0 * inv_sr).fract();
+            self.rim_phase_hi = (self.rim_phase_hi + 1650.0 * inv_sr).fract();
+            let lo = (self.rim_phase_lo * TAU).sin();
+            let hi = (self.rim_phase_hi * TAU).sin();
+            let click = xorshift32(&mut self.rng_a) * self.rim_click_env * 0.35;
+            let mono = ((0.55 * lo + 0.45 * hi) * self.rim_env + click).tanh()
+                * 0.44
+                * self.rim_vel;
+            let (l, r) = pan_stereo(mono, -0.16);
+            out_l += l;
+            out_r += r;
+
+            self.rim_click_env =
+                flush_denormal(self.rim_click_env * (-1.0 / (0.003 * sample_rate)).exp());
+            self.rim_env =
+                flush_denormal(self.rim_env * (-1.0 / (0.032 * sample_rate)).exp());
+            if self.rim_env < 1e-4 {
+                self.rim_active = false;
+            }
+        }
+
+        // 6. 808 Cowbell (540 Hz + 800 Hz square oscillators through 760 Hz band-pass)
+        if self.cow_active {
+            let dt_a = (540.0 * inv_sr).min(0.45);
+            let dt_b = (800.0 * inv_sr).min(0.45);
+            self.cow_phase_a = (self.cow_phase_a + dt_a).fract();
+            self.cow_phase_b = (self.cow_phase_b + dt_b).fract();
+            let raw = poly_square(self.cow_phase_a, dt_a, 0.5) * 0.5
+                + poly_square(self.cow_phase_b, dt_b, 0.5) * 0.5;
+            let bp = self
+                .cow_bp
+                .process_bp(raw, 760.0, 2.2, sample_rate, inv_sr);
+            let env = 0.65 * self.cow_snap_env + 0.35 * self.cow_env;
+            let mono = (bp * env * 1.35).tanh() * 0.38 * self.cow_vel;
+            let (l, r) = pan_stereo(mono, -0.12);
+            out_l += l;
+            out_r += r;
+
+            self.cow_snap_env =
+                flush_denormal(self.cow_snap_env * (-1.0 / (0.018 * sample_rate)).exp());
+            self.cow_env =
+                flush_denormal(self.cow_env * (-1.0 / (0.140 * sample_rate)).exp());
+            if self.cow_env < 1e-4 {
+                self.cow_active = false;
+            }
+        }
+
+        // 7. 909 Clap (triple micro-burst 0 / 11 / 22 ms + diffused tail)
+        if self.clap_active {
+            let t = self.clap_elapsed;
+            let burst_env = if t < 0.033 {
+                let local_t = t % 0.011;
+                (-local_t / 0.0042).exp()
+            } else {
+                0.0
+            };
+            let tail_gate = if t >= 0.022 { 0.42 } else { 0.12 };
+            let env = (burst_env + self.clap_tail_env * tail_gate).min(1.25);
+            let nl = xorshift32(&mut self.rng_a);
+            let nr = xorshift32(&mut self.rng_b);
+            let bpl = self
+                .clap_bp_l
+                .process_bp(nl, 1250.0, 1.55, sample_rate, inv_sr);
+            let bpr = self
+                .clap_bp_r
+                .process_bp(nr, 1290.0, 1.55, sample_rate, inv_sr);
+            out_l += (bpl * env * 1.1).tanh() * 0.42 * self.clap_vel;
+            out_r += (bpr * env * 1.1).tanh() * 0.42 * self.clap_vel;
+
+            self.clap_elapsed += inv_sr;
+            if t >= 0.022 {
+                self.clap_tail_env =
+                    flush_denormal(self.clap_tail_env * (-1.0 / (0.175 * sample_rate)).exp());
+            }
+            if t > 0.035 && self.clap_tail_env < 1e-4 {
+                self.clap_active = false;
+            }
+        }
+
+        // 8. Ride Cymbal (shimmering metallic HP + bell ping, 550 ms decay)
+        if self.ride.active {
+            let metal = step_metallic_bank(&mut self.ride.phases, &CYMBAL_FREQS, inv_sr);
+            self.ride.ping_phase = (self.ride.ping_phase + 3150.0 * inv_sr).fract();
+            let ping = (self.ride.ping_phase * TAU).sin() * self.ride.ping_env * 0.35;
+            let raw = metal * 0.65 + xorshift32(&mut self.rng_a) * 0.25;
+            let hp = self
+                .ride
+                .filter_l
+                .process_hp(raw, 4200.0, 0.85, sample_rate, inv_sr);
+            let atk = (self.ride.elapsed * 800.0).min(1.0);
+            let mono = (hp * self.ride.env + ping) * atk * 0.28 * self.ride.vel;
+            let (l, r) = pan_stereo(mono, 0.26);
+            out_l += l;
+            out_r += r;
+
+            self.ride.elapsed += inv_sr;
+            self.ride.ping_env =
+                flush_denormal(self.ride.ping_env * (-1.0 / (0.095 * sample_rate)).exp());
+            self.ride.env =
+                flush_denormal(self.ride.env * (-1.0 / (0.550 * sample_rate)).exp());
+            if self.ride.env < 1e-4 {
+                self.ride.active = false;
+            }
+        }
+
+        // 9. Crash Cymbal (wide stereo metallic/noise splash, 900 ms explosive decay)
+        if self.crash.active {
+            let metal = step_metallic_bank(&mut self.crash.phases, &CYMBAL_FREQS, inv_sr);
+            let raw_l = metal * 0.55 + xorshift32(&mut self.rng_a) * 0.55;
+            let raw_r = metal * 0.55 + xorshift32(&mut self.rng_b) * 0.55;
+            let hp_l = self
+                .crash
+                .filter_l
+                .process_hp(raw_l, 3400.0, 0.78, sample_rate, inv_sr);
+            let hp_r = self
+                .crash
+                .filter_r
+                .process_hp(raw_r, 3550.0, 0.78, sample_rate, inv_sr);
+            let atk = (self.crash.elapsed * 450.0).min(1.0);
+            let gain = self.crash.env * atk * 0.32 * self.crash.vel;
+            out_l += (hp_l * gain).tanh() * 0.85;
+            out_r += (hp_r * gain).tanh() * 0.85;
+
+            self.crash.elapsed += inv_sr;
+            self.crash.env =
+                flush_denormal(self.crash.env * (-1.0 / (0.900 * sample_rate)).exp());
+            if self.crash.env < 1e-4 {
+                self.crash.active = false;
+            }
+        }
+
+        // 10. Metallic Clank (Berlin industrial FM anvil 1 : 1.414 + resonant ring)
+        if self.clank_active {
+            self.clank_carrier_phase = (self.clank_carrier_phase + 290.0 * inv_sr).fract();
+            self.clank_mod_phase = (self.clank_mod_phase + (290.0 * 1.414) * inv_sr).fract();
+            let mod_val = (self.clank_mod_phase * TAU).sin();
+            let fm_idx = 3.8 * self.clank_env + 0.8;
+            let fm = ((self.clank_carrier_phase * TAU) + fm_idx * mod_val).sin();
+            let ring = self
+                .clank_bp
+                .process_bp(fm, 1180.0, 3.5, sample_rate, inv_sr);
+            let mono = ((fm * 0.45 + ring * 0.65) * self.clank_env * 1.25).tanh()
+                * 0.38
+                * self.clank_vel;
+            let (l, r) = pan_stereo(mono, -0.22);
+            out_l += l;
+            out_r += r;
+
+            self.clank_env =
+                flush_denormal(self.clank_env * (-1.0 / (0.260 * sample_rate)).exp());
+            if self.clank_env < 1e-4 {
+                self.clank_active = false;
+            }
+        }
+
+        // 11. Sub-Tom 808 (125 Hz -> 58 Hz deep booming floor tom)
+        if self.sub_tom.active {
+            let sweep_hz = 58.0 + 67.0 * self.sub_tom.pitch_env;
+            self.sub_tom.phase = (self.sub_tom.phase + sweep_hz * inv_sr).fract();
+            let atk = (self.sub_tom.elapsed * 1600.0).min(1.0);
+            let body = (self.sub_tom.phase * TAU).sin() * self.sub_tom.env * atk;
+            let s = (body * 1.35).tanh() * 0.50 * self.sub_tom.vel;
+            out_l += s;
+            out_r += s;
+            sidechain = sidechain.max(self.sub_tom.env * 0.5 * self.sub_tom.vel.min(1.0));
+
+            self.sub_tom.elapsed += inv_sr;
+            self.sub_tom.pitch_env =
+                flush_denormal(self.sub_tom.pitch_env * (-1.0 / (0.055 * sample_rate)).exp());
+            self.sub_tom.env =
+                flush_denormal(self.sub_tom.env * (-1.0 / (0.310 * sample_rate)).exp());
+            if self.sub_tom.env < 1e-4 {
+                self.sub_tom.active = false;
+            }
+        }
+
+        (
+            flush_denormal(out_l * 0.50),
+            flush_denormal(out_r * 0.50),
+            sidechain,
+        )
+    }
+}
+
+/// Subtle filtered pink-noise Berlin rain + warm Hirajoshi dark pad bed for Main Menu & Studio.
+struct AmbienceEngine {
+    active: bool,
+    target_rain_level: f32,
+    smoothed_env: f32,
+    smoothed_rain: f32,
+    pink_l: [f32; 3],
+    pink_r: [f32; 3],
+    rain_filter_l: Svf2Pole,
+    rain_filter_r: Svf2Pole,
+    pad_phases: [f32; 3],
+    pad_lfo_phase: f32,
+    pad_lp: f32,
+    rng_l: u32,
+    rng_r: u32,
+}
+
+impl AmbienceEngine {
+    fn new() -> Self {
+        Self {
+            active: false,
+            target_rain_level: 0.45,
+            smoothed_env: 0.0,
+            smoothed_rain: 0.45,
+            pink_l: [0.0; 3],
+            pink_r: [0.0; 3],
+            rain_filter_l: Svf2Pole::default(),
+            rain_filter_r: Svf2Pole::default(),
+            pad_phases: [0.0, 0.33, 0.67],
+            pad_lfo_phase: 0.0,
+            pad_lp: 0.0,
+            rng_l: 0x3141_5926,
+            rng_r: 0x2718_2818,
+        }
+    }
+
+    #[inline]
+    fn pink_step(state: &mut [f32; 3], white: f32) -> f32 {
+        state[0] = flush_denormal(0.99765 * state[0] + white * 0.0990460);
+        state[1] = flush_denormal(0.96300 * state[1] + white * 0.2965164);
+        state[2] = flush_denormal(0.57000 * state[2] + white * 1.0526913);
+        (state[0] + state[1] + state[2] + white * 0.1848) * 0.15
+    }
+
+    #[inline]
+    fn process_sample(&mut self, sample_rate: f32, inv_sr: f32) -> (f32, f32) {
+        let tgt_env = if self.active { 1.0 } else { 0.0 };
+        let env_coeff = 1.0 - (-1.0 / (0.140 * sample_rate)).exp();
+        self.smoothed_env = flush_denormal(self.smoothed_env + (tgt_env - self.smoothed_env) * env_coeff);
+        self.smoothed_rain =
+            flush_denormal(self.smoothed_rain + (self.target_rain_level - self.smoothed_rain) * env_coeff);
+
+        if self.smoothed_env < 1e-4 {
+            return (0.0, 0.0);
+        }
+
+        // 1. Berlin street rain (filtered stereo pink/brown noise)
+        let wl = xorshift32(&mut self.rng_l);
+        let wr = xorshift32(&mut self.rng_r);
+        let pl = Self::pink_step(&mut self.pink_l, wl);
+        let pr = Self::pink_step(&mut self.pink_r, wr);
+        let rain_l = self
+            .rain_filter_l
+            .process_bp(pl, 950.0, 0.65, sample_rate, inv_sr)
+            * 0.065
+            * self.smoothed_rain;
+        let rain_r = self
+            .rain_filter_r
+            .process_bp(pr, 990.0, 0.65, sample_rate, inv_sr)
+            * 0.065
+            * self.smoothed_rain;
+
+        // 2. Soft Hirajoshi dark pad bed (A2 = 110 Hz, E3 = 164.81 Hz, F3 = 174.61 Hz)
+        const PAD_HZ: [f32; 3] = [110.0, 164.81, 174.61];
+        self.pad_lfo_phase = (self.pad_lfo_phase + 0.14 * inv_sr).fract();
+        let breath = 0.65 + 0.35 * (self.pad_lfo_phase * TAU).sin();
+        let mut pad_raw = 0.0;
+        for (i, &hz) in PAD_HZ.iter().enumerate() {
+            self.pad_phases[i] = (self.pad_phases[i] + hz * inv_sr).fract();
+            let p = self.pad_phases[i];
+            let sine = (p * TAU).sin();
+            let tri = 1.0 - 4.0 * (p - 0.5).abs();
+            pad_raw += 0.7 * sine + 0.3 * tri;
+        }
+        pad_raw *= 1.0 / 3.0;
+        let lp_fc = 320.0 + 180.0 * breath;
+        let lp_alpha = (1.0 - (-TAU * lp_fc * inv_sr).exp()).clamp(0.002, 0.4);
+        self.pad_lp = flush_denormal(self.pad_lp + lp_alpha * (pad_raw - self.pad_lp));
+        let pad_out = self.pad_lp * 0.048 * breath;
+
+        let out_l = (rain_l + pad_out) * self.smoothed_env;
+        let out_r = (rain_r + pad_out) * self.smoothed_env;
+        (flush_denormal(out_l), flush_denormal(out_r))
     }
 }
 
@@ -811,6 +1535,11 @@ impl SfxVoice {
             DspSfx::DropOverload => 0.55,
             DspSfx::PickupCartridge => 0.38,
             DspSfx::ZoneClear => 0.72,
+            DspSfx::PylonEmp => 0.36,
+            DspSfx::CrateBreak => 0.22,
+            DspSfx::UpgradeBuy => 0.28,
+            DspSfx::RankFanfare => 0.78,
+            DspSfx::MidBossPhase => 0.62,
         };
     }
 
@@ -848,6 +1577,25 @@ impl SfxVoice {
                 };
                 (step, step * 1.25, 0.05, 0.95)
             }
+            DspSfx::PylonEmp => (1480.0 - 1260.0 * t, 740.0 - 620.0 * t, 0.30, 0.80),
+            DspSfx::CrateBreak => (240.0 - 165.0 * t, 110.0, 0.65, 0.45),
+            DspSfx::UpgradeBuy => {
+                let step = if t < 0.45 { 587.33 } else { 880.0 };
+                (step, step * 1.5, 0.04, 0.96)
+            }
+            DspSfx::RankFanfare => {
+                let step = if t < 0.25 {
+                    440.0
+                } else if t < 0.50 {
+                    493.88
+                } else if t < 0.75 {
+                    659.25
+                } else {
+                    880.0
+                };
+                (step, step * 2.0, 0.05, 0.95)
+            }
+            DspSfx::MidBossPhase => (110.0 - 55.0 * t, 155.56 + 110.0 * t, 0.35, 0.80),
         };
 
         self.phase_a = (self.phase_a + freq_a.max(25.0) * inv_sr).fract();
@@ -871,15 +1619,31 @@ pub struct SynthEngineCore {
     inv_sr: f32,
     slide_coeff: f32,
     smooth_coeff: f32,
+    muffle_smooth_coeff: f32,
     slots: [SlotState; NUM_SLOTS],
     backing: BackingEngine,
+    drum_rack: DrumRack,
+    ambience: AmbienceEngine,
     sfx_pool: [SfxVoice; MAX_SFX_VOICES],
     sfx_cursor: usize,
 
-    // Master bus & perceptual EQ/limiter
-    target_master_volume: f32,
-    smoothed_master_volume: f32,
+    // 4 independent smoothed volume buses + Pause Muffle + perceptual EQ/limiter
+    target_master_vol: f32,
+    smoothed_master_vol: f32,
+    target_synth_vol: f32,
+    smoothed_synth_vol: f32,
+    target_music_vol: f32,
+    smoothed_music_vol: f32,
+    target_sfx_vol: f32,
+    smoothed_sfx_vol: f32,
+
+    target_muffle_cutoff: f32,
+    smoothed_muffle_cutoff: f32,
+    muffle_filter_l: Svf2Pole,
+    muffle_filter_r: Svf2Pole,
+
     sidechain_env: f32,
+    comp_env: f32,
     shelf_lp_l: f32,
     shelf_lp_r: f32,
 
@@ -910,7 +1674,7 @@ pub struct SynthEngineCore {
 impl SynthEngineCore {
     /// Allocates and initializes the complete fixed-topology DSP engine for `sample_rate`.
     ///
-    /// All memory (32 voices, 4 stereo delay lines, SFX pool, and `rustfft` buffers)
+    /// All memory (32 voices, 4 stereo delay lines, DrumRack, SFX pool, and `rustfft` buffers)
     /// is allocated here so [`SynthEngineCore::process_block`] performs zero allocations.
     pub fn new(sample_rate: f32) -> Self {
         let sr = if sample_rate.is_finite() {
@@ -921,6 +1685,7 @@ impl SynthEngineCore {
         let inv_sr = 1.0 / sr;
         let slide_coeff = 1.0 - (-1.0 / (0.055 * sr)).exp();
         let smooth_coeff = 1.0 - (-1.0 / (0.005 * sr)).exp();
+        let muffle_smooth_coeff = 1.0 - (-1.0 / (0.025 * sr)).exp();
 
         let mut planner = FftPlanner::<f32>::new();
         let fft = planner.plan_fft_forward(FFT_SIZE);
@@ -940,13 +1705,27 @@ impl SynthEngineCore {
             inv_sr,
             slide_coeff,
             smooth_coeff,
+            muffle_smooth_coeff,
             slots,
             backing: BackingEngine::new(),
+            drum_rack: DrumRack::new(),
+            ambience: AmbienceEngine::new(),
             sfx_pool,
             sfx_cursor: 0,
-            target_master_volume: 0.85,
-            smoothed_master_volume: 0.85,
+            target_master_vol: 0.85,
+            smoothed_master_vol: 0.85,
+            target_synth_vol: 1.0,
+            smoothed_synth_vol: 1.0,
+            target_music_vol: 1.0,
+            smoothed_music_vol: 1.0,
+            target_sfx_vol: 1.0,
+            smoothed_sfx_vol: 1.0,
+            target_muffle_cutoff: 18_000.0,
+            smoothed_muffle_cutoff: 18_000.0,
+            muffle_filter_l: Svf2Pole::default(),
+            muffle_filter_r: Svf2Pole::default(),
             sidechain_env: 0.0,
+            comp_env: 0.0,
             shelf_lp_l: 0.0,
             shelf_lp_r: 0.0,
             fft,
@@ -995,8 +1774,40 @@ impl SynthEngineCore {
                     }
                 }
             }
+            DspMessage::TriggerDrum {
+                instrument,
+                velocity,
+            } => {
+                let vel = finite_clamp(velocity, 0.05, 1.5, 0.9);
+                self.drum_rack.trigger(instrument, vel);
+                let vel_norm = vel.min(1.0);
+                match instrument {
+                    DrumInstrument::Kick => {
+                        self.sidechain_env = self.sidechain_env.max(0.75 * vel_norm);
+                        self.peak_transient_env = self.peak_transient_env.max(0.90 * vel_norm);
+                    }
+                    DrumInstrument::SubTom808 => {
+                        self.sidechain_env = self.sidechain_env.max(0.50 * vel_norm);
+                        self.peak_transient_env = self.peak_transient_env.max(0.78 * vel_norm);
+                    }
+                    DrumInstrument::Snare
+                    | DrumInstrument::Clap909
+                    | DrumInstrument::CrashCymbal => {
+                        self.peak_transient_env = self.peak_transient_env.max(0.80 * vel_norm);
+                    }
+                    _ => {
+                        self.peak_transient_env = self.peak_transient_env.max(0.55 * vel_norm);
+                    }
+                }
+            }
             DspMessage::UpdateSlotParams { slot, params } => {
                 if let Some(s) = self.slots.get_mut(slot as usize) {
+                    if s.params.osc1_waveform != params.osc1_waveform {
+                        s.smoothed_osc1_param = params.osc1_param;
+                    }
+                    if s.params.osc2_waveform != params.osc2_waveform {
+                        s.smoothed_osc2_param = params.osc2_param;
+                    }
                     s.params = params;
                 }
             }
@@ -1037,8 +1848,34 @@ impl SynthEngineCore {
             }
             DspMessage::SetMasterVolume(vol) => {
                 if vol.is_finite() {
-                    self.target_master_volume = vol.clamp(0.0, 1.5);
+                    self.target_master_vol = vol.clamp(0.0, 1.5);
                 }
+            }
+            DspMessage::SetMixVolumes {
+                master,
+                synth,
+                music,
+                sfx,
+            } => {
+                if master.is_finite() {
+                    self.target_master_vol = master.clamp(0.0, 1.5);
+                }
+                if synth.is_finite() {
+                    self.target_synth_vol = synth.clamp(0.0, 1.5);
+                }
+                if music.is_finite() {
+                    self.target_music_vol = music.clamp(0.0, 1.5);
+                }
+                if sfx.is_finite() {
+                    self.target_sfx_vol = sfx.clamp(0.0, 1.5);
+                }
+            }
+            DspMessage::SetPauseMuffle(paused) => {
+                self.target_muffle_cutoff = if paused { 420.0 } else { 18_000.0 };
+            }
+            DspMessage::SetAmbience { active, rain_level } => {
+                self.ambience.active = active;
+                self.ambience.target_rain_level = finite_clamp(rain_level, 0.0, 1.0, 0.45);
             }
         }
     }
@@ -1127,20 +1964,83 @@ impl SynthEngineCore {
         let env_decay = (-1.0 / (0.045 * self.sample_rate)).exp();
         let peak_decay = (-1.0 / (0.080 * self.sample_rate)).exp();
         let sc_decay = (-1.0 / (0.110 * self.sample_rate)).exp();
+        let comp_atk = 1.0 - (-1.0 / (0.003 * self.sample_rate)).exp();
+        let comp_rel = 1.0 - (-1.0 / (0.080 * self.sample_rate)).exp();
 
         for frame_idx in 0..frame_count {
-            self.smoothed_master_volume = flush_denormal(
-                self.smoothed_master_volume
-                    + (self.target_master_volume - self.smoothed_master_volume) * self.smooth_coeff,
+            self.smoothed_master_vol = flush_denormal(
+                self.smoothed_master_vol
+                    + (self.target_master_vol - self.smoothed_master_vol) * self.smooth_coeff,
+            );
+            self.smoothed_synth_vol = flush_denormal(
+                self.smoothed_synth_vol
+                    + (self.target_synth_vol - self.smoothed_synth_vol) * self.smooth_coeff,
+            );
+            self.smoothed_music_vol = flush_denormal(
+                self.smoothed_music_vol
+                    + (self.target_music_vol - self.smoothed_music_vol) * self.smooth_coeff,
+            );
+            self.smoothed_sfx_vol = flush_denormal(
+                self.smoothed_sfx_vol
+                    + (self.target_sfx_vol - self.smoothed_sfx_vol) * self.smooth_coeff,
+            );
+            self.smoothed_muffle_cutoff = flush_denormal(
+                self.smoothed_muffle_cutoff
+                    + (self.target_muffle_cutoff - self.smoothed_muffle_cutoff)
+                        * self.muffle_smooth_coeff,
             );
 
             let (back_l, back_r, kick_sc) = self.backing.process_sample(self.sample_rate, self.inv_sr);
-            self.sidechain_env =
-                flush_denormal((self.sidechain_env * sc_decay).max(kick_sc * 0.75));
+            let (drum_l, drum_r, drum_sc) = self.drum_rack.process_sample(self.sample_rate, self.inv_sr);
+            let (amb_l, amb_r) = self.ambience.process_sample(self.sample_rate, self.inv_sr);
+
+            self.sidechain_env = flush_denormal(
+                (self.sidechain_env * sc_decay)
+                    .max(kick_sc * 0.75)
+                    .max(drum_sc * 0.75),
+            );
             let pad_duck = 1.0 - 0.32 * self.sidechain_env;
 
-            let mut mix_l = back_l;
-            let mut mix_r = back_r;
+            // Music / Drum / Ambience bus with optional Pause 2-pole Low-Pass Muffle
+            let music_raw_l = back_l + drum_l + amb_l;
+            let music_raw_r = back_r + drum_r + amb_r;
+            let (music_l, music_r) = if self.smoothed_muffle_cutoff < 17_500.0 {
+                let ml = self.muffle_filter_l.process_lp(
+                    music_raw_l,
+                    self.smoothed_muffle_cutoff,
+                    FRAC_1_SQRT_2,
+                    self.sample_rate,
+                    self.inv_sr,
+                );
+                let mr = self.muffle_filter_r.process_lp(
+                    music_raw_r,
+                    self.smoothed_muffle_cutoff,
+                    FRAC_1_SQRT_2,
+                    self.sample_rate,
+                    self.inv_sr,
+                );
+                (ml, mr)
+            } else {
+                // Keep filter state gently tracking so engaging pause has zero pop
+                let _ = self.muffle_filter_l.process_lp(
+                    music_raw_l,
+                    18_000.0,
+                    FRAC_1_SQRT_2,
+                    self.sample_rate,
+                    self.inv_sr,
+                );
+                let _ = self.muffle_filter_r.process_lp(
+                    music_raw_r,
+                    18_000.0,
+                    FRAC_1_SQRT_2,
+                    self.sample_rate,
+                    self.inv_sr,
+                );
+                (music_raw_l, music_raw_r)
+            };
+
+            let mut synth_l = 0.0_f32;
+            let mut synth_r = 0.0_f32;
 
             for slot_idx in 0..NUM_SLOTS {
                 let slot = &mut self.slots[slot_idx];
@@ -1149,8 +2049,8 @@ impl SynthEngineCore {
                 let tgt_drive = finite_clamp(slot.params.diode_drive_db, 0.0, 36.0, 0.0);
                 let tgt_delay_mix = finite_clamp(slot.params.delay_mix, 0.0, 0.85, 0.0);
                 let tgt_osc2_mix = finite_clamp(slot.params.osc2_mix, 0.0, 2.0, 0.35);
-                let tgt_osc1_pw = waveform_pw(slot.params.osc1_waveform);
-                let tgt_osc2_pw = waveform_pw(slot.params.osc2_waveform);
+                let tgt_osc1_param = finite_clamp(slot.params.osc1_param, 0.0, 100.0, 0.5);
+                let tgt_osc2_param = finite_clamp(slot.params.osc2_param, 0.0, 100.0, 0.5);
                 let tgt_lfo_depth = finite_clamp(slot.params.lfo_depth, 0.0, 1.0, 0.12);
                 let tgt_delay_ms = finite_clamp(slot.params.delay_time_ms, 1.0, 950.0, 220.0);
                 let tgt_delay_fb = finite_clamp(slot.params.delay_feedback, 0.0, 0.88, 0.0);
@@ -1172,13 +2072,13 @@ impl SynthEngineCore {
                     slot.smoothed_osc2_mix
                         + (tgt_osc2_mix - slot.smoothed_osc2_mix) * self.smooth_coeff,
                 );
-                slot.smoothed_osc1_pw = flush_denormal(
-                    slot.smoothed_osc1_pw
-                        + (tgt_osc1_pw - slot.smoothed_osc1_pw) * self.smooth_coeff,
+                slot.smoothed_osc1_param = flush_denormal(
+                    slot.smoothed_osc1_param
+                        + (tgt_osc1_param - slot.smoothed_osc1_param) * self.smooth_coeff,
                 );
-                slot.smoothed_osc2_pw = flush_denormal(
-                    slot.smoothed_osc2_pw
-                        + (tgt_osc2_pw - slot.smoothed_osc2_pw) * self.smooth_coeff,
+                slot.smoothed_osc2_param = flush_denormal(
+                    slot.smoothed_osc2_param
+                        + (tgt_osc2_param - slot.smoothed_osc2_param) * self.smooth_coeff,
                 );
                 slot.smoothed_lfo_depth = flush_denormal(
                     slot.smoothed_lfo_depth
@@ -1204,8 +2104,8 @@ impl SynthEngineCore {
                     smoothed_cutoff: slot.smoothed_cutoff,
                     smoothed_q: slot.smoothed_q,
                     smoothed_osc2_mix: slot.smoothed_osc2_mix,
-                    smoothed_osc1_pw: slot.smoothed_osc1_pw,
-                    smoothed_osc2_pw: slot.smoothed_osc2_pw,
+                    smoothed_osc1_param: slot.smoothed_osc1_param,
+                    smoothed_osc2_param: slot.smoothed_osc2_param,
                     smoothed_lfo_depth: slot.smoothed_lfo_depth,
                     lfo_val,
                     sample_rate: self.sample_rate,
@@ -1214,13 +2114,18 @@ impl SynthEngineCore {
                 };
                 let mut slot_l = 0.0;
                 let mut slot_r = 0.0;
+                let mut active_count = 0u32;
                 for v in &mut slot.voices {
                     if v.active {
+                        active_count += 1;
                         let (vl, vr) = v.process_sample(&slot.params, &voice_ctx);
                         slot_l += vl;
                         slot_r += vr;
                     }
                 }
+                let poly_gain = 0.56 / (1.0 + 0.35 * active_count.saturating_sub(1) as f32);
+                slot_l *= poly_gain;
+                slot_r *= poly_gain;
 
                 let fx_ctx = SlotFxCtx {
                     smoothed_drive_db: slot.smoothed_drive_db,
@@ -1239,21 +2144,31 @@ impl SynthEngineCore {
 
                 let slot_peak = (out_l.abs() + out_r.abs()) * 0.5;
                 slot.env_follower = flush_denormal(
-                    (slot.env_follower * env_decay).max(slot_peak.min(1.0)),
+                    (slot.env_follower * env_decay).max((slot_peak * self.smoothed_synth_vol).min(1.0)),
                 );
 
-                mix_l += out_l;
-                mix_r += out_r;
+                synth_l += out_l;
+                synth_r += out_r;
             }
 
             // Procedural SFX pool
+            let mut sfx_l = 0.0_f32;
+            let mut sfx_r = 0.0_f32;
             for sfx in &mut self.sfx_pool {
                 if sfx.active {
                     let (sl, sr) = sfx.process_sample(self.inv_sr);
-                    mix_l += sl;
-                    mix_r += sr;
+                    sfx_l += sl;
+                    sfx_r += sr;
                 }
             }
+
+            // Sum independent smoothed buses
+            let mix_l = synth_l * self.smoothed_synth_vol
+                + music_l * self.smoothed_music_vol
+                + sfx_l * self.smoothed_sfx_vol;
+            let mix_r = synth_r * self.smoothed_synth_vol
+                + music_r * self.smoothed_music_vol
+                + sfx_r * self.smoothed_sfx_vol;
 
             // Transparent high-shelf tamer (-2.5 dB above ~4.2 kHz prevents harsh 3-5 kHz fizz)
             self.shelf_lp_l = flush_denormal(self.shelf_lp_l + shelf_alpha * (mix_l - self.shelf_lp_l));
@@ -1261,10 +2176,33 @@ impl SynthEngineCore {
             let tamed_l = mix_l - 0.25 * (mix_l - self.shelf_lp_l);
             let tamed_r = mix_r - 0.25 * (mix_r - self.shelf_lp_r);
 
-            // Master volume + brickwall soft-tanh limiter (strictly bounded <= 0.95)
+            // Soft-knee stereo bus compressor (threshold 0.62, 4:1, 3 ms atk / 80 ms rel)
+            // before the 0.95 safety tanh ceiling to prevent multi-bus clipping.
             const CEILING: f32 = 0.95;
-            let pre_l = tamed_l * self.smoothed_master_volume;
-            let pre_r = tamed_r * self.smoothed_master_volume;
+            const COMP_THRESH: f32 = 0.62;
+            const COMP_KNEE: f32 = 0.14;
+            let mut pre_l = tamed_l * self.smoothed_master_vol;
+            let mut pre_r = tamed_r * self.smoothed_master_vol;
+
+            let peak = pre_l.abs().max(pre_r.abs());
+            let comp_coeff = if peak > self.comp_env { comp_atk } else { comp_rel };
+            self.comp_env = flush_denormal(self.comp_env + (peak - self.comp_env) * comp_coeff);
+            let comp_gain = if self.comp_env > COMP_THRESH - COMP_KNEE {
+                let over = self.comp_env - (COMP_THRESH - COMP_KNEE);
+                let knee_end = 2.0 * COMP_KNEE;
+                let compressed_over = if self.comp_env < COMP_THRESH + COMP_KNEE {
+                    let t = over / knee_end;
+                    over - 0.75 * 0.5 * knee_end * t * t
+                } else {
+                    COMP_KNEE + (self.comp_env - COMP_THRESH) * 0.25
+                };
+                let target_level = (COMP_THRESH - COMP_KNEE) + compressed_over;
+                (target_level / self.comp_env.max(1e-6)).clamp(0.15, 1.0)
+            } else {
+                1.0
+            };
+            pre_l *= comp_gain;
+            pre_r *= comp_gain;
 
             let mut out_l = CEILING * (pre_l / CEILING).tanh();
             let mut out_r = CEILING * (pre_r / CEILING).tanh();

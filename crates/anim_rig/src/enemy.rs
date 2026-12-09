@@ -62,6 +62,10 @@ pub struct EnemyRigPose {
     pub louver_open: f32,
     /// Audio-beat / coil pulse (`0.0..=1.0`) for `GroundHum`, `SubGolemBouncer`, and Boss.
     pub ring_pulse: f32,
+    /// Vertical prism levitation offset (pixels) for `PhaseLinker` (`0.0` for non-prism archetypes).
+    pub prism_bob: f32,
+    /// Normalized harmonic barrier pulse (`0.0..=1.0`) for `PhaseLinker` and `CapacitorTower`.
+    pub shield_pulse: f32,
     /// Scanline slice horizontal jitter for `StaticGlitch`.
     pub glitch_jitter: Vec2,
     /// True when hit-stop / hit-flash freeze compression is active.
@@ -98,6 +102,8 @@ pub fn compute_enemy_rig_pose(
     let mut tilt_rad = 0.0;
     let mut louver_open = 0.0;
     let mut ring_pulse = pulse;
+    let mut prism_bob = 0.0;
+    let mut shield_pulse = 0.0;
     let mut glitch_jitter = Vec2::ZERO;
 
     match kind {
@@ -153,6 +159,58 @@ pub fn compute_enemy_rig_pose(
             }
             ring_pulse = (pulse * 0.8 + tele * 0.5).min(1.0);
         }
+        EnemyKind::HiPassDrone => {
+            // Agile cyan-fin tweeter skimmer: banking tilt, crisp high-frequency hover,
+            // and aggressive forward dip on telegraph.
+            let hover_fast = (t * 14.0).sin() * 3.0 + (t * 28.0).cos() * 0.8;
+            let bank = (t * 4.8).sin();
+            offset.x = bank * 2.4 + tele * 4.0;
+            offset.y = -7.5 + hover_fast + tele * 7.5;
+            tilt_rad = bank * 0.16 + tele * 0.28;
+            squash_scale = Vec2::new(1.0 + tele * 0.14, 1.0 - tele * 0.12);
+            ring_pulse = (pulse * 0.7 + tele * 0.5).clamp(0.0, 1.0);
+        }
+        EnemyKind::FeedbackSwarmer => {
+            // Copper-coil micro-spider: frantic rapid jitter + tick-phase micro-hop bounce.
+            let hop_phase = (tick % 16) as f32 / 16.0;
+            let hop_arc = (hop_phase * std::f32::consts::PI).sin();
+            let micro_hop = -hop_arc * (2.6 + tele * 2.4);
+            let jitter_x = (t * 58.0).sin() * (1.6 + tele * 2.5);
+            let jitter_y = (t * 44.0).cos() * 0.7;
+            offset = Vec2::new(jitter_x, micro_hop + jitter_y);
+            tilt_rad = (t * 36.0).sin() * 0.08 + tele * 0.10;
+            squash_scale = Vec2::new(
+                1.0 - hop_arc * 0.08 + tele * 0.14,
+                1.0 + hop_arc * 0.10 - tele * 0.12,
+            );
+            ring_pulse = (pulse * 0.8 + tele * 0.4).clamp(0.0, 1.0);
+        }
+        EnemyKind::PhaseLinker => {
+            // Stately grounded prism relay tower: anchored base with slow pulsing prism_bob,
+            // harmonic shield_pulse, and subtle resonance glow on beat.
+            offset = Vec2::ZERO;
+            prism_bob = (t * 2.2).sin() * 4.5 - tele * 2.5;
+            shield_pulse = (0.35 + 0.25 * (t * 2.8).sin() + pulse * 0.30 + tele * 0.35).clamp(0.0, 1.0);
+            ring_pulse = (0.20 + pulse * 0.55 + tele * 0.35).clamp(0.0, 1.0);
+            squash_scale = Vec2::new(1.0 - tele * 0.05, 1.0 + tele * 0.07);
+        }
+        EnemyKind::RadiatorWardenMidBoss => {
+            // Heavy industrial steam boiler rig: deep boiler rumble, big squash-and-stretch windup
+            // before piston slams, and intensified Phase 2 overpressure vibration.
+            let phase_mult = if boss_phase >= 2 { 2.25 } else { 1.0 };
+            let rumble_x =
+                (t * 26.0).sin() * (0.85 * phase_mult) + (t * 47.0).cos() * (0.45 * phase_mult);
+            let rumble_y = (t * 19.0).cos() * (0.55 * phase_mult);
+            offset = Vec2::new(rumble_x, rumble_y + tele * 6.0);
+            let windup = tele * (1.0 + 0.15 * (phase_mult - 1.0));
+            squash_scale = Vec2::new(
+                1.0 + windup * 0.26 + pulse * 0.03,
+                1.0 - windup * 0.22 - pulse * 0.03,
+            );
+            tilt_rad = (t * 11.0).sin() * 0.03 * phase_mult;
+            ring_pulse =
+                (pulse * 0.55 + tele * 0.5 + if boss_phase >= 2 { 0.35 } else { 0.0 }).clamp(0.0, 1.0);
+        }
         EnemyKind::EvictionTransformerBoss => {
             // 3-phase industrial transformer golem: coil vibration scales with boss_phase.
             let phase_amp = match boss_phase {
@@ -167,6 +225,20 @@ pub fn compute_enemy_rig_pose(
                 1.0 - tele * 0.10 - pulse * 0.04,
             );
             ring_pulse = (pulse * 0.6 + tele * 0.6 + (phase_amp - 1.0) * 0.2).clamp(0.0, 1.0);
+        }
+        EnemyKind::CapacitorTower => {
+            // Stationary anchored substation pylon: high-frequency electric coil hum
+            // micro-vibration proportional to beat_pulse.
+            let hum_amp = (pulse * 1.4 + tele * 0.9).clamp(0.0, 2.2);
+            let hum_x = (t * 62.0).sin() * hum_amp;
+            let hum_y = (t * 74.0).cos() * (hum_amp * 0.35);
+            offset = Vec2::new(hum_x, hum_y);
+            squash_scale = Vec2::new(
+                1.0 + pulse * 0.03 + tele * 0.05,
+                1.0 - pulse * 0.02 + tele * 0.06,
+            );
+            ring_pulse = (pulse * 0.9 + tele * 0.4).clamp(0.0, 1.0);
+            shield_pulse = (pulse * 0.75 + tele * 0.25).clamp(0.0, 1.0);
         }
     }
 
@@ -189,6 +261,8 @@ pub fn compute_enemy_rig_pose(
         telegraph_charge: tele,
         louver_open,
         ring_pulse,
+        prism_bob,
+        shield_pulse,
         glitch_jitter,
         hit_stop_active: hit_flash,
     }

@@ -44,24 +44,24 @@ kraftwerk_game/
 ## Quick Start — Play Act I
 
 ```powershell
-# Launch playable Act I (Release build, recommended for locked 120 FPS)
+# Run standalone playable Act I directly:
+.\dist\kraftwerk.exe
+
+# Or build & launch from Cargo (Release build recommended for locked 120+ FPS):
 cargo run -p app_runner --release
 
-# Or run the pre-built release executable directly:
-.\target\x86_64-pc-windows-gnullvm\release\app_runner.exe
-
-# Run full workspace test suite (29 tests: determinism, zero-alloc DSP, IK/Verlet, SVG/projection, Act I progression)
+# Run full workspace test suite (47 tests: 8-stage progression, Beat Headroom, Piano Roll, zero-alloc 11-drum DSP, 10k-tick determinism, IK/Verlet, 24 SVGs)
 cargo test --workspace
 
-# Run 4K / 120 FPS GPU vector + bloom stress benchmark
+# Run 4K / 120 FPS GPU vector + rain + particles + bloom stress benchmark
 cargo run -p vector_render --release --bin perf_bench -- --res 3840x2160 --paths 5000 --frames 60
 
-# Render headless asset or animation contact-sheet PNG previews
-cargo run -p vector_render --bin asset_preview -- --asset combat_scene --width 1280 --height 720 --out preview.png
-cargo run -p vector_render --bin asset_preview -- --asset aoi --anim run --frames 12 --out anim_strip.png
+# Run full 10-screenshot automated Act I playtest session (Main Menu, Settings, Studio Drum Machine, Rotary Knobs + Piano Roll, Stages 1/4/5/8, Pause, S-Rank)
+cargo run -p app_runner -- --playtest-session target/playtest_shots
 
-# Run automated Act I smoke test (outputs live composited gameplay + HUD screenshot)
-cargo run -p app_runner -- --smoke-test --out target/previews/live_act1_smoke.png
+# Render headless asset or animation contact-sheet PNG previews
+cargo run -p vector_render --bin asset_preview -- --asset stage8_boss --width 1280 --height 720 --out preview.png
+cargo run -p vector_render --bin asset_preview -- --asset aoi --anim run --frames 12 --out anim_strip.png
 ```
 
 ### Controls (Keyboard + Mouse / Gamepad / Hardware USB-DIN MIDI)

@@ -4,8 +4,8 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use game_data::{DarkScale, PatchCartridge};
-use synth_dsp::{AudioTelemetry, DspMessage, DspSfx, SlotSynthParams, SynthEngineCore};
+use game_data::{DarkScale, DrumInstrument, PatchCartridge, WaveformKind};
+use synth_dsp::{AudioTelemetry, DspMessage, DspSfx, SlotSynthParams, SynthEngineCore, WaveformTag};
 
 static COUNTING_ACTIVE: AtomicBool = AtomicBool::new(false);
 static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -63,6 +63,18 @@ fn process_block_performs_zero_allocations_and_zero_deallocations() {
     ];
     let alt_params = SlotSynthParams::from_patch(&starters[4]);
 
+    let all_wave_params: [SlotSynthParams; 8] = std::array::from_fn(|i| {
+        let (tag, param) = WaveformTag::from_waveform(WaveformKind::ALL[i].default_waveform());
+        SlotSynthParams {
+            osc1_waveform: tag,
+            osc1_param: param,
+            osc2_waveform: tag,
+            osc2_param: param,
+            cutoff_hz: 6000.0,
+            ..slot_params[i % 4]
+        }
+    });
+
     let mut interleaved_stereo = [0.0_f32; 128 * 2];
 
     let all_sfx = [
@@ -75,6 +87,11 @@ fn process_block_performs_zero_allocations_and_zero_deallocations() {
         DspSfx::DropOverload,
         DspSfx::PickupCartridge,
         DspSfx::ZoneClear,
+        DspSfx::PylonEmp,
+        DspSfx::CrateBreak,
+        DspSfx::UpgradeBuy,
+        DspSfx::RankFanfare,
+        DspSfx::MidBossPhase,
     ];
 
     // 2. Reset counters & activate strict zero-alloc gate
@@ -96,14 +113,42 @@ fn process_block_performs_zero_allocations_and_zero_deallocations() {
         intensity: 0.85,
         half_time: false,
     });
+    let _ = tx.push(DspMessage::SetMixVolumes {
+        master: 0.9,
+        synth: 1.0,
+        music: 1.0,
+        sfx: 0.95,
+    });
+    let _ = tx.push(DspMessage::SetAmbience {
+        active: true,
+        rain_level: 0.65,
+    });
 
-    // 3. Render 200 consecutive 128-sample blocks (100 full 256-sample FFT telemetry frames)
-    for block in 0..200u32 {
+    // 3. Render 220 consecutive 128-sample blocks exercising all 11 drums, all 8 waveforms,
+    //    all 14 SFX, mix buses, pause muffle, and ambience.
+    for block in 0..220u32 {
         if block % 8 == 0 {
             let beat = ((block / 8) % 4) as u8;
             let _ = tx.push(DspMessage::BackingPulse {
                 beat_in_bar: beat,
-                is_half_time: block >= 120,
+                is_half_time: block >= 140,
+            });
+        }
+        // Cycle through all 11 DrumInstruments
+        if block % 4 == 0 {
+            let inst = DrumInstrument::ALL[((block / 4) as usize) % DrumInstrument::ALL.len()];
+            let _ = tx.push(DspMessage::TriggerDrum {
+                instrument: inst,
+                velocity: 1.0,
+            });
+        }
+        // Cycle through all 8 Base Oscillator Waveforms across slots
+        if block % 8 == 2 {
+            let wave_idx = ((block / 8) as usize) % all_wave_params.len();
+            let slot = (wave_idx % 4) as u8;
+            let _ = tx.push(DspMessage::UpdateSlotParams {
+                slot,
+                params: all_wave_params[wave_idx],
             });
         }
         if block % 4 == 0 {
@@ -129,9 +174,17 @@ fn process_block_performs_zero_allocations_and_zero_deallocations() {
                 params: alt_params,
             });
             let _ = tx.push(DspMessage::SetMasterVolume(0.9));
+            let _ = tx.push(DspMessage::SetPauseMuffle(true));
         }
-        if block % 20 == 0 {
-            let sfx = all_sfx[((block / 20) as usize) % all_sfx.len()];
+        if block == 128 {
+            let _ = tx.push(DspMessage::SetPauseMuffle(false));
+            let _ = tx.push(DspMessage::SetAmbience {
+                active: false,
+                rain_level: 0.0,
+            });
+        }
+        if block % 12 == 0 {
+            let sfx = all_sfx[((block / 12) as usize) % all_sfx.len()];
             let _ = tx.push(DspMessage::Sfx(sfx));
         }
 

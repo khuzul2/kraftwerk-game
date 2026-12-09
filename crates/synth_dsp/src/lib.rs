@@ -12,7 +12,7 @@ pub mod stream;
 pub mod telemetry;
 
 pub use dsp_core::SynthEngineCore;
-pub use params::{DspMessage, DspSfx, SlotSynthParams};
+pub use params::{DspMessage, DspSfx, SlotSynthParams, WaveformTag};
 pub use stream::{AudioBackendMode, AudioHandle};
 pub use telemetry::{AudioTelemetry, FFT_BINS, WAVEFORM_SAMPLES};
 
@@ -121,6 +121,50 @@ mod tests {
             telem.waveform.iter().any(|&w| w.abs() > 1e-3),
             "Expected populated oscilloscope waveform"
         );
+
+        // Simultaneous 4-drum + 4-synth hits stay clean with peak <= 0.95 and well below flat-top clipping
+        for drum in [
+            game_data::DrumInstrument::Kick,
+            game_data::DrumInstrument::Snare,
+            game_data::DrumInstrument::ClosedHat,
+            game_data::DrumInstrument::CrashCymbal,
+        ] {
+            tx.push(DspMessage::TriggerDrum {
+                instrument: drum,
+                velocity: 1.0,
+            })
+            .unwrap();
+        }
+        for slot in 0..4u8 {
+            tx.push(DspMessage::TriggerNote {
+                slot,
+                hz: 55.0 * (slot as f32 + 1.0),
+                velocity: 1.0,
+                accent: true,
+                slide: false,
+                gate_secs: 0.25,
+            })
+            .unwrap();
+        }
+        let mut dense_max = 0.0_f32;
+        let mut flat_top_samples = 0usize;
+        for _ in 0..24 {
+            core.process_block(&mut buf, 2, &mut rx, &mut telem_in);
+            for &s in &buf {
+                assert!(s.is_finite());
+                let a = s.abs();
+                assert!(a <= 0.95, "Peak exceeded 0.95 ceiling: {s}");
+                dense_max = dense_max.max(a);
+                if a > 0.92 {
+                    flat_top_samples += 1;
+                }
+            }
+        }
+        assert!(dense_max > 0.10 && dense_max <= 0.95, "Unexpected dense peak: {dense_max}");
+        assert!(
+            flat_top_samples < 32,
+            "Excessive hard flat-top saturation samples ({flat_top_samples})"
+        );
     }
 
     #[test]
@@ -215,5 +259,226 @@ mod tests {
         });
         let telem = handle.latest_telemetry();
         assert!(telem.rms_level.is_finite());
+    }
+
+    #[test]
+    fn all_eleven_drums_produce_finite_bounded_audible_output() {
+        use game_data::DrumInstrument;
+
+        for inst in DrumInstrument::ALL {
+            let mut core = SynthEngineCore::new(48_000.0);
+            let (mut tx, mut rx) = rtrb::RingBuffer::<DspMessage>::new(32);
+            let (mut telem_in, mut telem_out) =
+                triple_buffer::triple_buffer(&AudioTelemetry::default());
+
+            tx.push(DspMessage::TriggerDrum {
+                instrument: inst,
+                velocity: 1.0,
+            })
+            .unwrap();
+
+            let mut buf = [0.0_f32; 256 * 2];
+            let mut max_abs = 0.0_f32;
+            let mut non_zero = 0usize;
+            for _ in 0..16 {
+                core.process_block(&mut buf, 2, &mut rx, &mut telem_in);
+                for &s in &buf {
+                    assert!(s.is_finite(), "{inst:?} produced non-finite sample: {s}");
+                    let a = s.abs();
+                    assert!(a <= 1.0, "{inst:?} exceeded 1.0 ceiling: {s}");
+                    max_abs = max_abs.max(a);
+                    if a > 1e-4 {
+                        non_zero += 1;
+                    }
+                }
+            }
+
+            assert!(
+                max_abs > 0.01 && non_zero > 32,
+                "{inst:?} was silent or too quiet (max_abs={max_abs}, non_zero={non_zero})"
+            );
+
+            let telem = *telem_out.read();
+            assert!(telem.peak_transient > 0.0, "{inst:?} did not drive peak_transient");
+            if matches!(inst, DrumInstrument::Kick | DrumInstrument::SubTom808) {
+                assert!(
+                    telem.sub_bass_energy > 0.0,
+                    "{inst:?} did not drive sub_bass_energy"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn closed_hat_chokes_open_hat_cleanly() {
+        use game_data::DrumInstrument;
+
+        let measure_tail_rms = |choke: bool| -> f32 {
+            let mut core = SynthEngineCore::new(48_000.0);
+            let (mut tx, mut rx) = rtrb::RingBuffer::<DspMessage>::new(32);
+            let (mut telem_in, _) = triple_buffer::triple_buffer(&AudioTelemetry::default());
+
+            tx.push(DspMessage::TriggerDrum {
+                instrument: DrumInstrument::OpenHat,
+                velocity: 1.0,
+            })
+            .unwrap();
+            let mut buf = [0.0_f32; 256 * 2];
+            // Advance ~25 ms
+            for _ in 0..5 {
+                core.process_block(&mut buf, 2, &mut rx, &mut telem_in);
+            }
+            if choke {
+                tx.push(DspMessage::TriggerDrum {
+                    instrument: DrumInstrument::ClosedHat,
+                    velocity: 0.8,
+                })
+                .unwrap();
+            }
+            // Wait ~120 ms so ClosedHat (35 ms) has also decayed, then measure tail energy
+            for _ in 0..22 {
+                core.process_block(&mut buf, 2, &mut rx, &mut telem_in);
+            }
+            core.process_block(&mut buf, 2, &mut rx, &mut telem_in);
+            (buf.iter().map(|s| s * s).sum::<f32>() / buf.len() as f32).sqrt()
+        };
+
+        let unchoked_rms = measure_tail_rms(false);
+        let choked_rms = measure_tail_rms(true);
+        assert!(
+            unchoked_rms > choked_rms * 3.0,
+            "Expected ClosedHat to choke OpenHat (unchoked={unchoked_rms}, choked={choked_rms})"
+        );
+    }
+
+    #[test]
+    fn all_eight_waveforms_produce_finite_bounded_audible_output() {
+        use game_data::WaveformKind;
+
+        for kind in WaveformKind::ALL {
+            let (tag, param) = WaveformTag::from_waveform(kind.default_waveform());
+            let mut core = SynthEngineCore::new(48_000.0);
+            let (mut tx, mut rx) = rtrb::RingBuffer::<DspMessage>::new(32);
+            let (mut telem_in, _) = triple_buffer::triple_buffer(&AudioTelemetry::default());
+
+            let params = SlotSynthParams {
+                osc1_waveform: tag,
+                osc1_param: param,
+                osc2_waveform: tag,
+                osc2_param: param,
+                osc2_mix: 0.5,
+                cutoff_hz: 8000.0,
+                ..Default::default()
+            };
+            tx.push(DspMessage::UpdateSlotParams { slot: 1, params })
+                .unwrap();
+            tx.push(DspMessage::TriggerNote {
+                slot: 1,
+                hz: 110.0,
+                velocity: 1.0,
+                accent: true,
+                slide: false,
+                gate_secs: 0.25,
+            })
+            .unwrap();
+
+            let mut buf = [0.0_f32; 256 * 2];
+            let mut max_abs = 0.0_f32;
+            for _ in 0..16 {
+                core.process_block(&mut buf, 2, &mut rx, &mut telem_in);
+                for &s in &buf {
+                    assert!(s.is_finite() && s.abs() <= 1.0);
+                    max_abs = max_abs.max(s.abs());
+                }
+            }
+            assert!(
+                max_abs > 0.02,
+                "{kind:?} waveform output was too quiet: max_abs={max_abs}"
+            );
+        }
+    }
+
+    #[test]
+    fn mix_buses_pause_muffle_and_ambience_behave_cleanly() {
+        use game_data::DrumInstrument;
+
+        // 1. Pause muffle attenuates bright CrashCymbal on music bus
+        let measure_crash_rms = |paused: bool| -> f32 {
+            let mut core = SynthEngineCore::new(48_000.0);
+            let (mut tx, mut rx) = rtrb::RingBuffer::<DspMessage>::new(32);
+            let (mut telem_in, _) = triple_buffer::triple_buffer(&AudioTelemetry::default());
+
+            tx.push(DspMessage::SetPauseMuffle(paused)).unwrap();
+            let mut buf = [0.0_f32; 256 * 2];
+            // Let muffle cutoff settle
+            for _ in 0..16 {
+                core.process_block(&mut buf, 2, &mut rx, &mut telem_in);
+            }
+            tx.push(DspMessage::TriggerDrum {
+                instrument: DrumInstrument::CrashCymbal,
+                velocity: 1.0,
+            })
+            .unwrap();
+            let mut energy = 0.0_f32;
+            for _ in 0..8 {
+                core.process_block(&mut buf, 2, &mut rx, &mut telem_in);
+                energy += buf.iter().map(|s| s * s).sum::<f32>();
+            }
+            energy
+        };
+
+        let bright_energy = measure_crash_rms(false);
+        let muffled_energy = measure_crash_rms(true);
+        assert!(
+            bright_energy > muffled_energy * 4.0,
+            "Expected Pause Muffle to attenuate high frequencies (bright={bright_energy}, muffled={muffled_energy})"
+        );
+
+        // 2. Ambience produces bounded audible rain + Hirajoshi pad
+        let mut core = SynthEngineCore::new(48_000.0);
+        let (mut tx, mut rx) = rtrb::RingBuffer::<DspMessage>::new(32);
+        let (mut telem_in, _) = triple_buffer::triple_buffer(&AudioTelemetry::default());
+        tx.push(DspMessage::SetAmbience {
+            active: true,
+            rain_level: 0.8,
+        })
+        .unwrap();
+        let mut buf = [0.0_f32; 256 * 2];
+        let mut max_abs = 0.0_f32;
+        for _ in 0..32 {
+            core.process_block(&mut buf, 2, &mut rx, &mut telem_in);
+            for &s in &buf {
+                assert!(s.is_finite() && s.abs() <= 1.0);
+                max_abs = max_abs.max(s.abs());
+            }
+        }
+        assert!(max_abs > 0.002, "Expected audible ambience bed, got max_abs={max_abs}");
+
+        // 3. Muting synth bus silences synth notes while leaving SFX audible
+        tx.push(DspMessage::SetMixVolumes {
+            master: 1.0,
+            synth: 0.0,
+            music: 0.0,
+            sfx: 1.0,
+        })
+        .unwrap();
+        tx.push(DspMessage::SetAmbience {
+            active: false,
+            rain_level: 0.0,
+        })
+        .unwrap();
+        for _ in 0..64 {
+            core.process_block(&mut buf, 2, &mut rx, &mut telem_in);
+        }
+        tx.push(DspMessage::Sfx(DspSfx::RankFanfare)).unwrap();
+        let mut sfx_max = 0.0_f32;
+        for _ in 0..8 {
+            core.process_block(&mut buf, 2, &mut rx, &mut telem_in);
+            for &s in &buf {
+                assert!(s.is_finite() && s.abs() <= 1.0);
+                sfx_max = sfx_max.max(s.abs());
+            }
+        }
+        assert!(sfx_max > 0.01, "Expected SFX bus to remain audible");
     }
 }

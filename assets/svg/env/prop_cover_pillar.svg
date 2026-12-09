@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-40 -90 80 112">
+  <!-- Solid 2:1 Isometric Brutalist Concrete Cover Pillar / Bollard -->
+  <g stroke="#0B0D14" stroke-width="2.6" stroke-linejoin="round">
+    <polygon points="-24,-54 0,-66 24,-54 0,-42" fill="#465064"/>
+    <polygon points="-24,-54 0,-42 0,18 -24,6" fill="#2F3646"/>
+    <polygon points="0,-42 24,-54 24,6 0,18" fill="#1B202C"/>
+    <!-- Concrete Panel Seam & Hazard Stripe -->
+    <line x1="-24" y1="-22" x2="0" y2="-10" stroke="#151926" stroke-width="1.8"/>
+    <line x1="0" y1="-10" x2="24" y2="-22" stroke="#151926" stroke-width="1.8"/>
+    <polygon points="-20,-4 -4,4 -4,9 -20,1" fill="#FF9E2C" stroke="none" opacity="0.85"/>
+  </g>
+</svg>

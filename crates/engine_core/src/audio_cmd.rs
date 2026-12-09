@@ -1,6 +1,6 @@
 //! Lock-free audio command messages emitted by `engine_core` for `synth_dsp`.
 
-use game_data::{DarkScale, PatchCartridge};
+use game_data::{DarkScale, DrumInstrument, PatchCartridge};
 
 /// Non-pitched tactile sound effects triggered by gameplay events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -14,6 +14,11 @@ pub enum SfxKind {
     DropOverload,
     PickupCartridge,
     ZoneClear,
+    PylonEmp,
+    CrateBreak,
+    UpgradeBuy,
+    RankFanfare,
+    MidBossPhase,
 }
 
 /// Commands pushed from the deterministic 120 Hz simulation to the real-time audio engine.
@@ -26,6 +31,10 @@ pub enum AudioCommand {
         accent: bool,
         slide: bool,
         gate_secs: f32,
+    },
+    TriggerDrum {
+        instrument: DrumInstrument,
+        velocity: f32,
     },
     UpdatePatch {
         slot: usize,
@@ -41,6 +50,11 @@ pub enum AudioCommand {
     BackingPulse {
         beat_in_bar: u8,
         is_half_time: bool,
+    },
+    SetPauseMuffle(bool),
+    SetAmbience {
+        active: bool,
+        rain_level: f32,
     },
     SfxEvent(SfxKind),
 }

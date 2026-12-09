@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-64 -116 128 144">
+  <!-- Phase Linker Relay Pylon (Anchored to 12_EnemyRef_HiPass_Feedback_PhaseLinker) -->
+  <g stroke="#0B0D14" stroke-width="2.8" stroke-linejoin="round">
+    <!-- Four Brutalist Angled Base Struts -->
+    <polygon points="-18,-18 -46,8 -34,14 -10,-10" fill="#2F3646"/>
+    <polygon points="18,-18 46,8 34,14 10,-10" fill="#1B202C"/>
+    <polygon points="-8,-12 -28,22 -14,26 0,-4" fill="#3A4254"/>
+    <polygon points="8,-12 28,22 14,26 0,-4" fill="#222836"/>
+    <!-- Central Octagonal Concrete Relay Tower -->
+    <polygon points="-18,-66 0,-76 18,-66 0,-56" fill="#465064"/>
+    <polygon points="-18,-66 0,-56 0,2 -18,-8" fill="#2F3646"/>
+    <polygon points="0,-56 18,-66 18,-8 0,2" fill="#1B202C"/>
+    <!-- Emitter Collar Clamps -->
+    <polygon points="-24,-96 -12,-102 -12,-70 -24,-64" fill="#3A4254"/>
+    <polygon points="12,-102 24,-96 24,-64 12,-70" fill="#1B202C"/>
+    <!-- Floating Violet & Cyan Phase Prism -->
+    <polygon points="0,-112 -12,-88 0,-64 12,-88" fill="#4B3F82" stroke="#00F5D4" stroke-width="2.2"/>
+    <polygon points="0,-106 -6,-88 0,-70 6,-88" fill="#00F5D4" stroke="none" opacity="0.88"/>
+    <circle cx="-18" cy="-80" r="3" fill="#00F5D4" stroke="none"/>
+    <circle cx="18" cy="-80" r="3" fill="#00F5D4" stroke="none"/>
+  </g>
+</svg>

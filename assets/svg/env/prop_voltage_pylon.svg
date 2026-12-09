@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-40 -100 80 120">
+  <!-- Interactive EMP Voltage Pylon (Anchored to 14_EnvRef Left Panel) -->
+  <g stroke="#0B0D14" stroke-width="2.4" stroke-linejoin="round">
+    <polygon points="-26,6 0,18 26,6 0,-6" fill="#2A3040"/>
+    <!-- Lattice Steel Tower -->
+    <polygon points="-18,4 -6,-74 6,-74 18,4" fill="none" stroke="#0B0D14" stroke-width="3.2"/>
+    <polygon points="-18,4 -6,-74 6,-74 18,4" fill="#1B202C" opacity="0.65"/>
+    <line x1="-15" y1="-18" x2="15" y2="-18" stroke="#3A4254" stroke-width="2.4"/>
+    <line x1="-11" y1="-44" x2="11" y2="-44" stroke="#3A4254" stroke-width="2.4"/>
+    <!-- Cross Arms -->
+    <line x1="-26" y1="-58" x2="26" y2="-58" stroke="#2F3646" stroke-width="3.5"/>
+    <line x1="-20" y1="-34" x2="20" y2="-34" stroke="#2F3646" stroke-width="3"/>
+    <!-- Glowing Cyan Insulator Orb & Arcs -->
+    <circle cx="0" cy="-80" r="6" fill="#00F5D4"/>
+    <polyline points="-24,-58 -8,-68 0,-80 10,-66 24,-58" fill="none" stroke="#00F5D4" stroke-width="2.2"/>
+  </g>
+</svg>

@@ -96,6 +96,7 @@ pub struct BloomPipeline {
     blur_h2_buf: wgpu::Buffer,
     blur_v2_buf: wgpu::Buffer,
     comp_buf: wgpu::Buffer,
+    bloom_intensity: f32,
 
     half_w: u32,
     half_h: u32,
@@ -278,7 +279,7 @@ impl BloomPipeline {
         let blur_v2_buf = create_blur_buf("kraftwerk_blur_v2_u");
 
         let comp_init = CompositeParams {
-            bloom_intensity: 1.20,
+            bloom_intensity: 1.0,
             core_boost: 0.08,
             _pad: [0.0; 2],
         };
@@ -304,6 +305,7 @@ impl BloomPipeline {
             blur_h2_buf,
             blur_v2_buf,
             comp_buf,
+            bloom_intensity: 1.0,
             half_w,
             half_h,
             bloom_a_tex,
@@ -319,6 +321,36 @@ impl BloomPipeline {
 
     fn write_blur_uniforms_raw(&self, _half_w: u32, _half_h: u32) {
         // Written via queue in resize/run when queue is available.
+    }
+
+    /// Returns the currently configured bloom composite intensity (`0.0..=1.5`).
+    #[inline]
+    pub fn bloom_intensity(&self) -> f32 {
+        self.bloom_intensity
+    }
+
+    /// Updates the bloom composite uniform buffer (`0.0..=1.5`, default `1.0`).
+    pub fn set_bloom_intensity(&mut self, queue: &wgpu::Queue, intensity: f32) {
+        let clamped = if intensity.is_finite() {
+            intensity.clamp(0.0, 1.5)
+        } else {
+            1.0
+        };
+        if (clamped - self.bloom_intensity).abs() > 1e-4 {
+            self.bloom_intensity = clamped;
+            let params = CompositeParams {
+                bloom_intensity: clamped,
+                core_boost: 0.08 * clamped,
+                _pad: [0.0; 2],
+            };
+            queue.write_buffer(&self.comp_buf, 0, bytemuck::bytes_of(&params));
+        }
+    }
+
+    /// Invalidates cached `wgpu::BindGroup`s so they are rebuilt on the next `encode`.
+    #[inline]
+    pub fn invalidate_bind_groups(&mut self) {
+        self.cached_bind_groups = None;
     }
 
     /// Reallocates half-resolution ping-pong textures when viewport size changes.

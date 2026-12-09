@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-260 -260 520 340">
+  <defs>
+    <linearGradient id="tubeCyan" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#00F5D4" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#00F5D4" stop-opacity="0.0"/>
+    </linearGradient>
+    <linearGradient id="tubeAmber" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FF9E2C" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#FF9E2C" stop-opacity="0.0"/>
+    </linearGradient>
+  </defs>
+  <!-- Stage 5: Berlin U8 U-Bahn Service Tunnel Wall (Anchored to 14_EnvRef Right Panel) -->
+  <g stroke="#0B0D14" stroke-width="3" stroke-linejoin="round">
+    <!-- Left Metro Wall with Subdued Teal & Mustard-Yellow Berlin Ceramic Tiles -->
+    <polygon points="-220,-190 0,-80 0,40 -220,-70" fill="#23414A"/>
+    <polygon points="-220,-152 0,-42 0,-6 -220,-116" fill="#8C7430"/>
+    <!-- Right Tunnel Portal Wall -->
+    <polygon points="0,-80 220,-190 220,-70 0,40" fill="#192F36"/>
+    <polygon points="0,-42 220,-152 220,-116 0,-6" fill="#6E5A24"/>
+    <!-- Arched Dark Subway Tunnel Mouth -->
+    <path d="M58,10 L58,-72 Q125,-120 185,-94 L185,-52 Z" fill="#0B0D14"/>
+    <!-- Steel I-Beam Support Pillars & Overhead Girders -->
+    <polygon points="-150,-168 -132,-159 -132,-26 -150,-35" fill="#2A3040"/>
+    <polygon points="-50,-118 -32,-109 -32,24 -50,15" fill="#2A3040"/>
+    <polygon points="-220,-200 0,-90 0,-74 -220,-184" fill="#353E50"/>
+    <polygon points="0,-90 220,-200 220,-184 0,-74" fill="#1F2533"/>
+  </g>
+  <!-- Flickering Overhead Fluorescent Tube Lights -->
+  <line x1="-186" y1="-166" x2="-112" y2="-129" stroke="#00F5D4" stroke-width="5" stroke-linecap="round"/>
+  <polygon points="-186,-166 -112,-129 -90,-18 -204,-72" fill="url(#tubeCyan)"/>
+  <line x1="-88" y1="-117" x2="-16" y2="-81" stroke="#FF9E2C" stroke-width="5" stroke-linecap="round"/>
+  <polygon points="-88,-117 -16,-81 6,34 -106,-22" fill="url(#tubeAmber)"/>
+</svg>

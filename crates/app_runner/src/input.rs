@@ -159,11 +159,26 @@ impl InputManager {
 
     pub fn clear_focus_loss(&mut self) {
         self.keys_held.clear();
-        self.keys_just_pressed.clear();
         self.mouse_held = [false; 3];
-        self.mouse_just_pressed = [false; 3];
         self.midi_slot_held = [false; 4];
         self.pad_slot_held = [false; 4];
+        self.clear_edge_triggers();
+    }
+
+    /// Clears all buffered one-shot edge triggers so inputs pressed during menus/pause
+    /// never leak into combat on resume.
+    pub fn clear_edge_triggers(&mut self) {
+        self.keys_just_pressed.clear();
+        self.mouse_just_pressed = [false; 3];
+        self.scroll_delta_y = 0.0;
+        self.pad_slot_just_pressed = [false; 4];
+        self.pad_dash_pressed = false;
+        self.pad_drop_pressed = false;
+        self.pad_interact_pressed = false;
+        self.pad_bank_pressed = false;
+        self.pad_workbench_toggle = false;
+        self.midi_slot_just_pressed = [false; 4];
+        self.pending_midi_ccs.clear();
     }
 
     /// Polls `gilrs` gamepad events and `midir` MIDI events once per display frame.

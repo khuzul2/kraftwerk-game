@@ -1,6 +1,9 @@
-//! Deterministic Bjorklund Euclidean rhythm generator, Turing Machine shift register, and per-slot sequencer.
+//! Deterministic Bjorklund Euclidean rhythm generator, Turing Machine shift register,
+//! and 4-beat × 2-octave Dark Scale Piano Roll sequencer.
 
-use game_data::{midi_to_hz, ArpMode, DarkScale, SequencerConfig};
+use game_data::{
+    midi_to_hz, DarkScale, PatchCartridge, PianoRollStep, SequencerConfig, SlotType,
+};
 
 /// Checks whether step `step` (`0..16`) is active in an MSB-first 16-bit mask.
 ///
@@ -115,7 +118,7 @@ impl TuringRegister {
     }
 }
 
-/// Output event produced by a `SlotSequencer` on an active Euclidean pulse.
+/// Output event produced by a `SlotSequencer` on an active Piano Roll step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SequencerEvent {
     pub midi_note: u8,
@@ -126,11 +129,12 @@ pub struct SequencerEvent {
     pub pitch_norm: f32,
 }
 
-/// Per-slot deterministic generative sequencer combining Euclidean rhythms, Arp modes,
-/// Turing Machine mutation, and TB-303 Accent/Slide masks.
+/// Per-slot deterministic 4-beat × 2-octave Piano Roll sequencer with Dark Scale quantization.
 #[derive(Debug, Clone)]
 pub struct SlotSequencer {
+    pub slot_type: SlotType,
     pub current_step: u8,
+    pub last_step_idx: u8,
     pub arp_cursor: i32,
     pub arp_dir: i8,
     pub turing: TuringRegister,
@@ -142,7 +146,9 @@ impl SlotSequencer {
     pub fn new(slot_index: usize) -> Self {
         let seed = 0x51A7_0001_u32.wrapping_add((slot_index as u32).wrapping_mul(0x9E37_79B9));
         Self {
+            slot_type: SlotType::from_index(slot_index).unwrap_or(SlotType::LeadArp),
             current_step: 0,
+            last_step_idx: 0,
             arp_cursor: 0,
             arp_dir: 1,
             turing: TuringRegister::new(seed),
@@ -150,23 +156,127 @@ impl SlotSequencer {
         }
     }
 
-    /// Advances the sequencer by one 16th-note step and emits a `SequencerEvent` if active.
+    /// Evaluates step `step_16 % 16` against the patch's 4-beat × 2-octave `PianoRollPattern`.
+    ///
+    /// When `force_trigger` is `true` and `step_16` is a rest, scans forward for the next active
+    /// step (or falls back to degree `0`) so Frame-1 taps always respond immediately.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_piano_roll(
+        &mut self,
+        cfg: &SequencerConfig,
+        slot_type: SlotType,
+        step_16: u8,
+        root_midi: u8,
+        district_scale: DarkScale,
+        free_pitch_override: bool,
+        force_trigger: bool,
+        force_accent: bool,
+    ) -> Option<SequencerEvent> {
+        let roll = cfg.effective_piano_roll(slot_type);
+        let base_step = step_16 % 16;
+
+        let (chosen_idx, chosen_step) = if roll.steps[base_step as usize].degree.is_some() {
+            (base_step, roll.steps[base_step as usize])
+        } else if force_trigger {
+            let mut found = None;
+            for offset in 1..16u8 {
+                let candidate_idx = (base_step + offset) % 16;
+                let candidate = roll.steps[candidate_idx as usize];
+                if candidate.degree.is_some() {
+                    found = Some((candidate_idx, candidate));
+                    break;
+                }
+            }
+            found.unwrap_or((
+                base_step,
+                PianoRollStep {
+                    degree: Some(0),
+                    accent: force_accent,
+                    slide: false,
+                },
+            ))
+        } else {
+            self.last_step_idx = base_step;
+            self.current_step = (base_step + 1) % 16;
+            return None;
+        };
+
+        self.last_step_idx = chosen_idx;
+        self.current_step = (chosen_idx + 1) % 16;
+
+        let scale = cfg.scale_override.unwrap_or(district_scale);
+        let max_deg = (scale.intervals().len() * 2).saturating_sub(1).min(15) as u8;
+        let deg = chosen_step.degree.unwrap_or(0).min(max_deg);
+
+        // Advance Turing register deterministically even when Piano Roll governs notes
+        if cfg.turing_mutate > 0.01 {
+            let _ = self.turing.step_and_sample(cfg.turing_mutate);
+        }
+
+        let midi_note = if free_pitch_override {
+            (i32::from(root_midi) + i32::from(cfg.octave_offset) * 12 + i32::from(deg))
+                .clamp(24, 108) as u8
+        } else {
+            scale.quantize_degree(root_midi, i32::from(deg), cfg.octave_offset)
+        };
+        self.last_midi = midi_note;
+
+        let accent = force_accent || chosen_step.accent;
+        let slide = chosen_step.slide;
+        let hz = midi_to_hz(midi_note as f32);
+        let pitch_norm = ((midi_note as f32 - 24.0) / 84.0).clamp(0.0, 1.0);
+
+        Some(SequencerEvent {
+            midi_note,
+            hz,
+            accent,
+            slide,
+            step_idx: chosen_idx,
+            pitch_norm,
+        })
+    }
+
+    /// Evaluates a `PatchCartridge` directly at 16th-note index `step_16`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_patch(
+        &mut self,
+        patch: &PatchCartridge,
+        step_16: u8,
+        root_midi: u8,
+        district_scale: DarkScale,
+        free_pitch_override: bool,
+        force_trigger: bool,
+        force_accent: bool,
+    ) -> Option<SequencerEvent> {
+        self.step_piano_roll(
+            &patch.sequencer,
+            patch.slot_type,
+            step_16,
+            root_midi,
+            district_scale,
+            free_pitch_override,
+            force_trigger,
+            force_accent,
+        )
+    }
+
+    /// Advances the sequencer by one 16th-note step using its internal cursor.
     pub fn advance_step(
         &mut self,
         cfg: &SequencerConfig,
         root_midi: u8,
         district_scale: DarkScale,
     ) -> Option<SequencerEvent> {
-        let steps = cfg.euclidean.steps.clamp(1, 16);
-        let step_idx = self.current_step % steps;
-        self.current_step = (step_idx + 1) % steps;
-
-        let euclid_mask = bjorklund(cfg.euclidean.pulses, steps, cfg.euclidean.rotation);
-        if !mask_step(euclid_mask, step_idx) {
-            return None;
-        }
-
-        Some(self.build_event(cfg, step_idx, root_midi, district_scale, false))
+        self.step_piano_roll(
+            cfg,
+            self.slot_type,
+            self.current_step,
+            root_midi,
+            district_scale,
+            false,
+            false,
+            false,
+        )
     }
 
     /// Forces an immediate trigger event (used for Frame-1 tap responsiveness) while keeping
@@ -178,104 +288,16 @@ impl SlotSequencer {
         district_scale: DarkScale,
         force_accent: bool,
     ) -> SequencerEvent {
-        let steps = cfg.euclidean.steps.clamp(1, 16);
-        let step_idx = self.current_step % steps;
-        self.current_step = (step_idx + 1) % steps;
-        self.build_event(cfg, step_idx, root_midi, district_scale, force_accent)
-    }
-
-    fn build_event(
-        &mut self,
-        cfg: &SequencerConfig,
-        step_idx: u8,
-        root_midi: u8,
-        district_scale: DarkScale,
-        force_accent: bool,
-    ) -> SequencerEvent {
-        let scale = cfg.scale_override.unwrap_or(district_scale);
-        let scale_len = scale.intervals().len() as i32;
-
-        let turing_val = self.turing.step_and_sample(cfg.turing_mutate);
-        let base_degree = self.next_arp_degree(cfg.arp_mode, scale_len, step_idx);
-
-        // Apply Turing offset gently based on mutation depth; PedalRoot keeps downbeats anchored.
-        let degree = if cfg.turing_mutate <= 0.01 {
-            base_degree
-        } else if cfg.arp_mode == ArpMode::PedalRoot && step_idx.is_multiple_of(2) {
-            0
-        } else {
-            let scaled_offset = ((turing_val % scale_len) as f32 * cfg.turing_mutate).round() as i32;
-            base_degree + scaled_offset
-        };
-
-        let midi_note = scale.quantize_degree(root_midi, degree, cfg.octave_offset);
-        self.last_midi = midi_note;
-
-        let accent = force_accent || mask_step(cfg.accent_mask, step_idx);
-        let slide = mask_step(cfg.slide_mask, step_idx);
-        let hz = midi_to_hz(midi_note as f32);
-        let pitch_norm = ((midi_note as f32 - 24.0) / 84.0).clamp(0.0, 1.0);
-
-        SequencerEvent {
-            midi_note,
-            hz,
-            accent,
-            slide,
-            step_idx,
-            pitch_norm,
-        }
-    }
-
-    fn next_arp_degree(&mut self, mode: ArpMode, scale_len: i32, step_idx: u8) -> i32 {
-        let span = scale_len.max(1);
-        match mode {
-            ArpMode::Up => {
-                let d = self.arp_cursor.rem_euclid(span);
-                self.arp_cursor = (self.arp_cursor + 1) % span;
-                d
-            }
-            ArpMode::Down => {
-                let d = (span - 1 - self.arp_cursor.rem_euclid(span)).max(0);
-                self.arp_cursor = (self.arp_cursor + 1) % span;
-                d
-            }
-            ArpMode::UpDown => {
-                let d = self.arp_cursor.clamp(0, span - 1);
-                if span > 1 {
-                    if self.arp_dir >= 0 {
-                        if self.arp_cursor >= span - 1 {
-                            self.arp_dir = -1;
-                            self.arp_cursor = span - 2;
-                        } else {
-                            self.arp_cursor += 1;
-                        }
-                    } else if self.arp_cursor <= 0 {
-                        self.arp_dir = 1;
-                        self.arp_cursor = 1;
-                    } else {
-                        self.arp_cursor -= 1;
-                    }
-                }
-                d
-            }
-            ArpMode::OctaveBounce => {
-                if step_idx.is_multiple_of(2) {
-                    self.arp_cursor.rem_euclid(span)
-                } else {
-                    let next = self.arp_cursor.rem_euclid(span) + span;
-                    self.arp_cursor = (self.arp_cursor + 1) % span;
-                    next
-                }
-            }
-            ArpMode::PedalRoot => {
-                if step_idx.is_multiple_of(2) {
-                    0
-                } else {
-                    let d = 1 + (self.arp_cursor.rem_euclid((span - 1).max(1)));
-                    self.arp_cursor = (self.arp_cursor + 1) % (span - 1).max(1);
-                    d
-                }
-            }
-        }
+        self.step_piano_roll(
+            cfg,
+            self.slot_type,
+            self.current_step,
+            root_midi,
+            district_scale,
+            false,
+            true,
+            force_accent,
+        )
+        .expect("force_trigger always yields a SequencerEvent")
     }
 }

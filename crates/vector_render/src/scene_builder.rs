@@ -1,7 +1,7 @@
 //! 2:1 isometric scene composition, static Berlin environment caching, SVG-rig assembly,
-//! and audio-reactive waveform/equalizer/bloom emission.
+//! 4 cosmetic Aoi palettes, all 11 Act I enemy/boss archetypes, props, and audio-reactive VFX.
 
-use game_data::{Act1ZoneId, AoiAnimState, EnemyKind, Waveform};
+use game_data::{Act1ZoneId, AoiAnimState, AoiPaletteId, EnemyKind, SoundcheckMode, Waveform};
 use glam::{Vec2, Vec3};
 use kurbo::{Affine, BezPath, Cap, Ellipse, Join, Line, Point, Rect, RoundedRect, Stroke};
 use rayon::prelude::*;
@@ -9,8 +9,12 @@ use synth_dsp::telemetry::AudioTelemetry;
 use vello::peniko::{Brush, Color, ColorStop, Fill, Gradient};
 
 use anim_rig::{compute_enemy_rig_pose, AoiRigPose};
-use engine_core::world::{HazardKind, RenderSnapshot};
+use engine_core::world::{
+    ArenaObstacle, HazardKind, ObstacleKind, PhaseTetherSnapshot, PickupKind, RailSurgeSnapshot,
+    RenderSnapshot, SupplyCrate, SupplyDropKind, VoltagePylon,
+};
 
+use crate::particles::{RenderEffectsConfig, VisualEffectsState};
 use crate::projection::{DepthSortKey, Isometric2To1, Projection25D, RenderLayer};
 use crate::svg_assets::SvgLibrary;
 use crate::waveform::{
@@ -34,6 +38,9 @@ pub mod palette {
     pub const NEON_CYAN_OSC: Color = Color::from_rgba8(0, 245, 212, 255); // #00F5D4
     pub const ACID_MAGENTA: Color = Color::from_rgba8(255, 42, 133, 255); // #FF2A85
     pub const SODIUM_AMBER: Color = Color::from_rgba8(255, 158, 44, 255); // #FF9E2C
+    pub const PHASE_VIOLET: Color = Color::from_rgba8(146, 108, 255, 255); // #926CFF
+    pub const BATTERY_GREEN: Color = Color::from_rgba8(61, 245, 156, 255); // #3DF59C
+    pub const CRYO_ICE: Color = Color::from_rgba8(156, 246, 255, 255); // #9CF6FF
     pub const SKIN_LIGHT: Color = Color::from_rgba8(242, 215, 198, 255); // #F2D7C6
     pub const SNEAKER_SOLE: Color = Color::from_rgba8(220, 226, 236, 255); // #DCE2EC
     pub const SOCK_DARK: Color = Color::from_rgba8(24, 28, 40, 255); // #181C28
@@ -50,6 +57,58 @@ pub mod palette {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct AoiPaletteColors {
+    sleeve_lit: Color,
+    sleeve_shadow: Color,
+    accent: Color,
+    sneaker_upper: Color,
+    sneaker_sole: Color,
+    afterimage: Color,
+    is_custom_tint: bool,
+}
+
+fn aoi_palette_colors(id: AoiPaletteId) -> AoiPaletteColors {
+    match id {
+        AoiPaletteId::OliveClassic => AoiPaletteColors {
+            sleeve_lit: palette::AOI_JACKET_OLIVE,
+            sleeve_shadow: palette::AOI_JACKET_SHADOW,
+            accent: palette::NEON_CYAN_OSC,
+            sneaker_upper: palette::CONCRETE_SHADOW,
+            sneaker_sole: palette::CONCRETE_BRUTAL,
+            afterimage: palette::NEON_CYAN_OSC,
+            is_custom_tint: false,
+        },
+        AoiPaletteId::TokyoMidnight => AoiPaletteColors {
+            sleeve_lit: Color::from_rgba8(29, 36, 59, 255),    // #1D243B
+            sleeve_shadow: Color::from_rgba8(16, 21, 38, 255), // #101526
+            accent: Color::from_rgba8(102, 217, 255, 255),     // #66D9FF
+            sneaker_upper: Color::from_rgba8(22, 27, 46, 255),
+            sneaker_sole: Color::from_rgba8(43, 53, 84, 255),
+            afterimage: Color::from_rgba8(102, 217, 255, 255),
+            is_custom_tint: true,
+        },
+        AoiPaletteId::BerlinAcid => AoiPaletteColors {
+            sleeve_lit: Color::from_rgba8(35, 41, 46, 255),    // #23292E
+            sleeve_shadow: Color::from_rgba8(19, 23, 26, 255), // #13171A
+            accent: palette::ACID_MAGENTA,                     // #FF2A85
+            sneaker_upper: Color::from_rgba8(26, 30, 36, 255),
+            sneaker_sole: Color::from_rgba8(47, 54, 64, 255),
+            afterimage: palette::ACID_MAGENTA,
+            is_custom_tint: true,
+        },
+        AoiPaletteId::SodiumIndustrial => AoiPaletteColors {
+            sleeve_lit: Color::from_rgba8(78, 55, 36, 255),    // #4E3724
+            sleeve_shadow: Color::from_rgba8(46, 31, 19, 255), // #2E1F13
+            accent: palette::SODIUM_AMBER,                     // #FF9E2C
+            sneaker_upper: Color::from_rgba8(43, 33, 24, 255),
+            sneaker_sole: Color::from_rgba8(71, 54, 40, 255),
+            afterimage: palette::SODIUM_AMBER,
+            is_custom_tint: true,
+        },
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct EnvCacheKey {
     zone: Act1ZoneId,
@@ -61,7 +120,8 @@ struct EnvCacheKey {
 }
 
 /// Caches static 2:1 isometric Berlin environment geometry per `(Act1ZoneId, viewport, scale)`
-/// so cobblestones, Altbau facades, Späti corners, and WG studio geometry are not rebuilt each frame.
+/// so cobblestones, Altbau facades, Hinterhof courtyards, U8 tunnels, and WG studio geometry
+/// are not rebuilt each frame.
 #[derive(Default)]
 pub struct StaticEnvCache {
     cached: Option<(EnvCacheKey, vello::Scene, vello::Scene)>,
@@ -117,9 +177,13 @@ impl StaticEnvCache {
 }
 
 /// Composes dual `vello::Scene` outputs (`base_scene` + half-res bloom `emissive_scene`)
-/// from deterministic `RenderSnapshot`, `AoiRigPose`, and visual-only `AudioTelemetry`.
+/// from deterministic `RenderSnapshot`, `AoiRigPose`, visual-only `AudioTelemetry`,
+/// and procedural `VisualEffectsState`.
 pub struct SceneComposer {
     pub env_cache: StaticEnvCache,
+    pub vfx: VisualEffectsState,
+    pub effects_config: RenderEffectsConfig,
+    pub draw_world_boss_bar: bool,
     pub base_scene: vello::Scene,
     pub emissive_scene: vello::Scene,
     sort_items: Vec<(DepthSortKey, SortItem)>,
@@ -129,6 +193,9 @@ pub struct SceneComposer {
 enum SortItem {
     Player,
     Enemy(usize),
+    Obstacle(usize),
+    VoltagePylon(usize),
+    SupplyCrate(usize),
     Pickup(usize),
     Portal,
     Workbench,
@@ -145,10 +212,25 @@ impl SceneComposer {
     pub fn new() -> Self {
         Self {
             env_cache: StaticEnvCache::new(),
+            vfx: VisualEffectsState::new(),
+            effects_config: RenderEffectsConfig::default(),
+            draw_world_boss_bar: false,
             base_scene: vello::Scene::new(),
             emissive_scene: vello::Scene::new(),
-            sort_items: Vec::with_capacity(64),
+            sort_items: Vec::with_capacity(128),
         }
+    }
+
+    /// Consumes `snapshot.visual_events` and advances rain, puddle ripples, particles,
+    /// EMP/Beat rings, and directional camera shake by `dt` seconds.
+    pub fn update_effects(
+        &mut self,
+        snapshot: &RenderSnapshot,
+        config: RenderEffectsConfig,
+        dt: f32,
+    ) {
+        self.effects_config = config;
+        self.vfx.step(snapshot, &self.effects_config, dt);
     }
 
     /// Composes `base_scene` and `emissive_scene` using a smooth default 2:1 isometric camera.
@@ -161,9 +243,7 @@ impl SceneComposer {
         svg: &SvgLibrary,
     ) -> (&vello::Scene, &vello::Scene) {
         let cam_world = match snapshot.zone {
-            Act1ZoneId::NeukoellnWgHub | Act1ZoneId::TitleIntro | Act1ZoneId::Act1Victory => {
-                snapshot.player.pos * 0.25
-            }
+            Act1ZoneId::NeukoellnWgStudio | Act1ZoneId::Act1Victory => snapshot.player.pos * 0.25,
             _ => snapshot.player.pos * 0.45,
         };
         let iso = Isometric2To1::for_viewport(cam_world, viewport);
@@ -184,16 +264,28 @@ impl SceneComposer {
         self.emissive_scene.reset();
         self.sort_items.clear();
 
+        // Apply directional screen-space camera shake by offsetting `iso.camera_world`
+        // algebraically so all world/environment Z heights shift identically in screen space.
+        let shake_px = self.vfx.camera_shake_offset_px();
         let scale = iso.effective_scale();
-        let zoom = iso.zoom as f64;
+        let mut shaken_iso = iso;
+        if shake_px.length_squared() > 1e-4 {
+            let wx = -(shake_px.x + 2.0 * shake_px.y) / (2.0 * scale);
+            let wy = (shake_px.x - 2.0 * shake_px.y) / (2.0 * scale);
+            shaken_iso.camera_world += Vec2::new(wx, wy);
+        }
+        let zoom = shaken_iso.zoom as f64;
 
         // 1. Far Berlin skyline silhouette on outdoor zones (RenderLayer::Skyline)
-        if !matches!(snapshot.zone, Act1ZoneId::NeukoellnWgHub) {
+        if !matches!(
+            snapshot.zone,
+            Act1ZoneId::NeukoellnWgStudio | Act1ZoneId::Stage5UBahnTunnel
+        ) {
             draw_berlin_skyline(
                 &mut self.base_scene,
                 &mut self.emissive_scene,
                 viewport,
-                iso,
+                shaken_iso,
                 snapshot.zone,
                 telemetry,
             );
@@ -204,23 +296,52 @@ impl SceneComposer {
             snapshot.zone,
             viewport,
             snapshot.arena_half_size,
-            iso,
+            shaken_iso,
             svg,
         );
-        let shift_x = ((-iso.camera_world.x + iso.camera_world.y) * scale) as f64;
-        let shift_y = ((-iso.camera_world.x - iso.camera_world.y) * 0.5 * scale) as f64;
+        let shift_x = ((-shaken_iso.camera_world.x + shaken_iso.camera_world.y) * scale) as f64;
+        let shift_y =
+            ((-shaken_iso.camera_world.x - shaken_iso.camera_world.y) * 0.5 * scale) as f64;
         let cam_xform = Affine::translate((shift_x, shift_y));
         self.base_scene.append(static_base, Some(cam_xform));
         self.emissive_scene.append(static_emissive, Some(cam_xform));
 
-        // 3. Dynamic audio-reactive floor grid ripples & architectural FFT equalizers
+        // 3. Zone-specific dynamic stage lighting, Third-Rail Surge, ripples & equalizers
+        if snapshot.zone == Act1ZoneId::Stage8SubstationBoss {
+            draw_stage8_phase_lighting(
+                &mut self.base_scene,
+                &mut self.emissive_scene,
+                snapshot,
+                viewport,
+                shaken_iso,
+            );
+        }
+        if let Some(surge) = snapshot.rail_surge {
+            draw_ubahn_rail_surge(
+                &mut self.base_scene,
+                &mut self.emissive_scene,
+                surge,
+                snapshot.arena_half_size,
+                snapshot.tick,
+                telemetry,
+                viewport,
+                shaken_iso,
+            );
+        }
         draw_dynamic_floor_ripples(
             &mut self.base_scene,
             &mut self.emissive_scene,
             snapshot,
             telemetry,
             viewport,
-            iso,
+            shaken_iso,
+        );
+        self.vfx.draw_puddle_ripples(
+            &mut self.base_scene,
+            &mut self.emissive_scene,
+            snapshot.zone,
+            viewport,
+            shaken_iso,
         );
         draw_architectural_equalizers(
             &mut self.base_scene,
@@ -228,7 +349,7 @@ impl SceneComposer {
             snapshot,
             telemetry,
             viewport,
-            iso,
+            shaken_iso,
         );
 
         // 4. Pad time-dilation domes & ground shockwaves (RenderLayer::GroundShockwave)
@@ -239,23 +360,51 @@ impl SceneComposer {
                 pad,
                 telemetry,
                 viewport,
-                iso,
+                shaken_iso,
             );
         }
 
         // 5. Soft isometric contact shadows (RenderLayer::Shadow)
         draw_contact_shadow(
             &mut self.base_scene,
-            iso.project_ground(snapshot.player.pos, viewport),
+            shaken_iso.project_ground(snapshot.player.pos, viewport),
             24.0 * zoom,
             12.0 * zoom,
             0.55,
         );
+        for obs in &snapshot.obstacles {
+            let sr = (obs.radius as f64 * scale as f64 * 1.1).max(20.0 * zoom);
+            draw_contact_shadow(
+                &mut self.base_scene,
+                shaken_iso.project_ground(obs.pos, viewport),
+                sr,
+                sr * 0.5,
+                0.52,
+            );
+        }
+        for pylon in &snapshot.pylons {
+            draw_contact_shadow(
+                &mut self.base_scene,
+                shaken_iso.project_ground(pylon.pos, viewport),
+                26.0 * zoom,
+                13.0 * zoom,
+                0.52,
+            );
+        }
+        for crate_item in &snapshot.crates {
+            draw_contact_shadow(
+                &mut self.base_scene,
+                shaken_iso.project_ground(crate_item.pos, viewport),
+                22.0 * zoom,
+                11.0 * zoom,
+                0.48,
+            );
+        }
         for enemy in &snapshot.enemies {
             let shadow_r = (enemy.radius as f64 * scale as f64).max(16.0 * zoom);
             draw_contact_shadow(
                 &mut self.base_scene,
-                iso.project_ground(enemy.pos, viewport),
+                shaken_iso.project_ground(enemy.pos, viewport),
                 shadow_r,
                 shadow_r * 0.5,
                 0.55,
@@ -264,7 +413,7 @@ impl SceneComposer {
         for pickup in &snapshot.pickups {
             draw_contact_shadow(
                 &mut self.base_scene,
-                iso.project_ground(pickup.pos, viewport),
+                shaken_iso.project_ground(pickup.pos, viewport),
                 14.0 * zoom,
                 7.0 * zoom,
                 0.45,
@@ -277,6 +426,32 @@ impl SceneComposer {
             DepthSortKey::new(RenderLayer::WorldY, player_depth, 1000),
             SortItem::Player,
         ));
+        for (idx, obs) in snapshot.obstacles.iter().enumerate() {
+            self.sort_items.push((
+                DepthSortKey::new(RenderLayer::WorldY, obs.pos.x + obs.pos.y, 700 + idx as u32),
+                SortItem::Obstacle(idx),
+            ));
+        }
+        for (idx, pylon) in snapshot.pylons.iter().enumerate() {
+            self.sort_items.push((
+                DepthSortKey::new(
+                    RenderLayer::WorldY,
+                    pylon.pos.x + pylon.pos.y,
+                    800 + idx as u32,
+                ),
+                SortItem::VoltagePylon(idx),
+            ));
+        }
+        for (idx, crate_item) in snapshot.crates.iter().enumerate() {
+            self.sort_items.push((
+                DepthSortKey::new(
+                    RenderLayer::WorldY,
+                    crate_item.pos.x + crate_item.pos.y,
+                    900 + idx as u32,
+                ),
+                SortItem::SupplyCrate(idx),
+            ));
+        }
         for (idx, enemy) in snapshot.enemies.iter().enumerate() {
             let depth = enemy.pos.x + enemy.pos.y;
             self.sort_items.push((
@@ -312,59 +487,39 @@ impl SceneComposer {
 
         self.sort_items.sort_unstable_by_key(|(key, _)| *key);
 
-        // Precompute dynamic enemy paths in parallel via rayon when multiple enemies exist
+        // Precompute dynamic StaticGlitch scanline paths (in parallel via rayon for >= 2 enemies)
+        let build_glitch_slices = |e: &engine_core::world::EnemySnapshot| -> Option<Vec<BezPath>> {
+            if e.kind == EnemyKind::StaticGlitch {
+                let screen_pt = shaken_iso.project_ground(e.pos, viewport);
+                let rig_pose = compute_enemy_rig_pose(
+                    e.kind,
+                    snapshot.tick,
+                    e.telegraph_ratio,
+                    e.hit_flash,
+                    e.staggered,
+                    e.gate_breached,
+                    e.boss_phase,
+                    snapshot.clock.beat_pulse,
+                );
+                let c = Point::new(
+                    screen_pt.x + rig_pose.offset.x as f64 * zoom,
+                    screen_pt.y + rig_pose.offset.y as f64 * zoom,
+                );
+                Some(construct_static_glitch_slices(
+                    c,
+                    78.0 * zoom,
+                    46.0 * zoom,
+                    snapshot.tick,
+                    snapshot.clock.beat_pulse,
+                ))
+            } else {
+                None
+            }
+        };
         let enemy_glitch_paths: Vec<Option<Vec<BezPath>>> = if snapshot.enemies.len() >= 2 {
-            snapshot
-                .enemies
-                .par_iter()
-                .map(|e| {
-                    if e.kind == EnemyKind::StaticGlitch {
-                        let screen_pt = iso.project_ground(e.pos, viewport);
-                        let rig_pose = compute_enemy_rig_pose(
-                            e.kind,
-                            snapshot.tick,
-                            e.telegraph_ratio,
-                            e.hit_flash,
-                            e.staggered,
-                            e.gate_breached,
-                            e.boss_phase,
-                            snapshot.clock.beat_pulse,
-                        );
-                        let c = Point::new(
-                            screen_pt.x + rig_pose.offset.x as f64 * zoom,
-                            screen_pt.y + rig_pose.offset.y as f64 * zoom,
-                        );
-                        Some(construct_static_glitch_slices(
-                            c,
-                            78.0 * zoom,
-                            46.0 * zoom,
-                            snapshot.tick,
-                            snapshot.clock.beat_pulse,
-                        ))
-                    } else {
-                        None
-                    }
-                })
-                .collect()
+            snapshot.enemies.par_iter().map(build_glitch_slices).collect()
         } else {
-            snapshot
-                .enemies
-                .iter()
-                .map(|e| {
-                    if e.kind == EnemyKind::StaticGlitch {
-                        let screen_pt = iso.project_ground(e.pos, viewport);
-                        Some(construct_static_glitch_slices(
-                            screen_pt,
-                            78.0 * zoom,
-                            46.0 * zoom,
-                            snapshot.tick,
-                            snapshot.clock.beat_pulse,
-                        ))
-                    } else {
-                        None
-                    }
-                })
-                .collect()
+            snapshot.enemies.iter().map(build_glitch_slices).collect()
         };
 
         for (_, item) in &self.sort_items {
@@ -377,7 +532,7 @@ impl SceneComposer {
                         aoi_pose,
                         telemetry,
                         viewport,
-                        iso,
+                        shaken_iso,
                         svg,
                     );
                 }
@@ -390,18 +545,48 @@ impl SceneComposer {
                         snapshot,
                         telemetry,
                         viewport,
-                        iso,
+                        shaken_iso,
+                        svg,
+                    );
+                }
+                SortItem::Obstacle(idx) => {
+                    draw_obstacle(
+                        &mut self.base_scene,
+                        &snapshot.obstacles[idx],
+                        viewport,
+                        shaken_iso,
+                        svg,
+                    );
+                }
+                SortItem::VoltagePylon(idx) => {
+                    draw_voltage_pylon(
+                        &mut self.base_scene,
+                        &mut self.emissive_scene,
+                        &snapshot.pylons[idx],
+                        snapshot.tick,
+                        viewport,
+                        shaken_iso,
+                        svg,
+                    );
+                }
+                SortItem::SupplyCrate(idx) => {
+                    draw_supply_crate(
+                        &mut self.base_scene,
+                        &mut self.emissive_scene,
+                        &snapshot.crates[idx],
+                        viewport,
+                        shaken_iso,
                         svg,
                     );
                 }
                 SortItem::Pickup(idx) => {
-                    draw_cartridge_pickup(
+                    draw_pickup(
                         &mut self.base_scene,
                         &mut self.emissive_scene,
                         &snapshot.pickups[idx],
                         snapshot.tick,
                         viewport,
-                        iso,
+                        shaken_iso,
                     );
                 }
                 SortItem::Portal => {
@@ -414,7 +599,7 @@ impl SceneComposer {
                             snapshot.tick,
                             snapshot.clock.beat_pulse,
                             viewport,
-                            iso,
+                            shaken_iso,
                         );
                     }
                 }
@@ -426,7 +611,7 @@ impl SceneComposer {
                             wb_pos,
                             snapshot.tick,
                             viewport,
-                            iso,
+                            shaken_iso,
                         );
                     }
                 }
@@ -438,14 +623,32 @@ impl SceneComposer {
                             ev_pos,
                             snapshot.tick,
                             viewport,
-                            iso,
+                            shaken_iso,
                         );
                     }
                 }
             }
         }
 
-        // 7. Foreground audio-deformed attacks, TB-303 slide ribbons & enemy hazards
+        // 7. Live Phase Tether beams & Stage 8 Capacitor Tower -> Boss power beams
+        draw_phase_tethers(
+            &mut self.base_scene,
+            &mut self.emissive_scene,
+            &snapshot.phase_tethers,
+            telemetry,
+            viewport,
+            shaken_iso,
+        );
+        draw_capacitor_boss_beams(
+            &mut self.base_scene,
+            &mut self.emissive_scene,
+            snapshot,
+            telemetry,
+            viewport,
+            shaken_iso,
+        );
+
+        // 8. Foreground audio-deformed attacks, TB-303 slide ribbons, hazards & VFX particles/rings
         for ribbon in &snapshot.slide_ribbons {
             draw_slide_ribbon(
                 &mut self.base_scene,
@@ -453,7 +656,7 @@ impl SceneComposer {
                 ribbon,
                 telemetry,
                 viewport,
-                iso,
+                shaken_iso,
             );
         }
         for attack in &snapshot.attacks {
@@ -463,7 +666,7 @@ impl SceneComposer {
                 attack,
                 telemetry,
                 viewport,
-                iso,
+                shaken_iso,
             );
         }
         for hazard in &snapshot.hazards {
@@ -474,31 +677,48 @@ impl SceneComposer {
                 telemetry,
                 snapshot.tick,
                 viewport,
-                iso,
+                shaken_iso,
             );
         }
+        self.vfx.draw_world_vfx(
+            &mut self.base_scene,
+            &mut self.emissive_scene,
+            snapshot.player.pos,
+            viewport,
+            shaken_iso,
+        );
+        self.vfx.draw_rain(
+            &mut self.base_scene,
+            &mut self.emissive_scene,
+            snapshot.zone,
+            viewport,
+            shaken_iso,
+        );
 
-        // 8. Diegetic aim reticle & Boss Phase header bar (`RenderLayer::DiegeticHud`)
+        // 9. Diegetic aim reticle, Boss Phase header bar & floating texts (`RenderLayer::DiegeticHud`)
         draw_aim_reticle(
             &mut self.base_scene,
             &mut self.emissive_scene,
             snapshot,
             viewport,
-            iso,
+            shaken_iso,
         );
-        if let Some(boss) = snapshot
-            .enemies
-            .iter()
-            .find(|e| e.kind == EnemyKind::EvictionTransformerBoss)
-        {
-            draw_boss_phase_bar(&mut self.base_scene, &mut self.emissive_scene, boss, viewport);
+        if self.draw_world_boss_bar {
+            if let Some(boss) = snapshot.enemies.iter().find(|e| {
+                matches!(
+                    e.kind,
+                    EnemyKind::EvictionTransformerBoss | EnemyKind::RadiatorWardenMidBoss
+                )
+            }) {
+                draw_boss_phase_bar(&mut self.base_scene, &mut self.emissive_scene, boss, viewport);
+            }
         }
         draw_floating_texts(
             &mut self.base_scene,
             &mut self.emissive_scene,
             snapshot,
             viewport,
-            iso,
+            shaken_iso,
         );
 
         (&self.base_scene, &self.emissive_scene)
@@ -517,16 +737,13 @@ fn build_static_environment(
     let scale = iso.effective_scale();
     let zoom = iso.zoom as f64;
 
-    if zone == Act1ZoneId::NeukoellnWgHub {
-        // Place the canonical WG Studio room SVG centered on the 10x7.5 room diamond
+    if zone == Act1ZoneId::NeukoellnWgStudio {
         let center_pt = iso.project_ground(Vec2::ZERO, viewport);
-        // wg_studio_backdrop.svg floor diamond spans width 720 centered at (0, 90)
         let room_scale = (35.0 * scale as f64) / 740.0;
         let xform = Affine::translate((center_pt.x, center_pt.y - 90.0 * room_scale))
             * Affine::scale(room_scale);
         base.append(&svg.wg_studio_backdrop.scene, Some(xform));
 
-        // Emissive CRT oscilloscope & desk lamp highlights in WG Studio
         let rug_pt = iso.project_ground(Vec2::new(3.5, 0.0), viewport);
         let rug = Ellipse::new(rug_pt, (112.0 * zoom, 56.0 * zoom), 0.0);
         emissive.stroke(
@@ -548,7 +765,7 @@ fn build_static_environment(
         return;
     }
 
-    // Outdoor Berlin Street / Yard / Substation Arena
+    // Outdoor / Underground Berlin Arena Floor Diamond
     let hx = arena_half_size.x + 1.2;
     let hy = arena_half_size.y + 1.2;
     let p_top = iso.project_ground(Vec2::new(-hx, -hy), viewport);
@@ -556,7 +773,7 @@ fn build_static_environment(
     let p_bot = iso.project_ground(Vec2::new(hx, hy), viewport);
     let p_left = iso.project_ground(Vec2::new(-hx, hy), viewport);
 
-    // Asphalt curb thickness slab
+    // Asphalt / Concrete curb thickness slab
     let curb_h = 18.0 * zoom;
     let mut curb_left = BezPath::new();
     curb_left.move_to(p_left);
@@ -600,22 +817,52 @@ fn build_static_environment(
         &curb_right,
     );
 
-    // Main wet asphalt floor diamond
+    // Floor surface tone tailored per Berlin biome
+    let floor_fill = match zone {
+        Act1ZoneId::Stage5UBahnTunnel => Color::from_rgba8(24, 30, 42, 255),
+        Act1ZoneId::Stage3AltbauHinterhof | Act1ZoneId::Stage4BoilerMidBoss => {
+            Color::from_rgba8(24, 26, 39, 255)
+        }
+        Act1ZoneId::Stage7SwitchyardGauntlet | Act1ZoneId::BSideKottiUnderground => {
+            Color::from_rgba8(22, 20, 36, 255)
+        }
+        Act1ZoneId::Stage8SubstationBoss => Color::from_rgba8(18, 22, 34, 255),
+        _ => Color::from_rgba8(20, 25, 40, 255),
+    };
     let mut floor = BezPath::new();
     floor.move_to(p_top);
     floor.line_to(p_right);
     floor.line_to(p_bot);
     floor.line_to(p_left);
     floor.close_path();
-    base.fill(
-        Fill::NonZero,
-        Affine::IDENTITY,
-        Color::from_rgba8(20, 25, 40, 255),
-        None,
-        &floor,
-    );
+    base.fill(Fill::NonZero, Affine::IDENTITY, floor_fill, None, &floor);
+
+    // Stage 4 Boiler Mid-Boss: warm amber boiler room floor haze wash
+    if zone == Act1ZoneId::Stage4BoilerMidBoss {
+        let floor_c = iso.project_ground(Vec2::ZERO, viewport);
+        let haze_grad = Gradient::new_radial(floor_c, (hx * scale) * 0.95).with_stops([
+            ColorStop::from((0.0, palette::with_alpha(palette::SODIUM_AMBER, 0.22))),
+            ColorStop::from((0.65, palette::with_alpha(palette::SODIUM_AMBER, 0.08))),
+            ColorStop::from((1.0, palette::with_alpha(palette::SODIUM_AMBER, 0.0))),
+        ]);
+        base.fill(
+            Fill::NonZero,
+            Affine::IDENTITY,
+            &Brush::Gradient(haze_grad),
+            None,
+            &floor,
+        );
+    }
 
     // Isometric cobblestone / concrete slab grid lines
+    let grid_col = match zone {
+        Act1ZoneId::Stage7SwitchyardGauntlet | Act1ZoneId::BSideKottiUnderground => {
+            Color::from_rgba8(62, 30, 56, 175)
+        }
+        Act1ZoneId::Stage5UBahnTunnel => Color::from_rgba8(38, 52, 66, 175),
+        Act1ZoneId::Stage4BoilerMidBoss => Color::from_rgba8(58, 42, 36, 170),
+        _ => Color::from_rgba8(32, 40, 62, 165),
+    };
     let grid_stroke = Stroke::new(1.1 * zoom);
     let step = 2.0_f32;
     let mut x = -arena_half_size.x;
@@ -625,7 +872,7 @@ fn build_static_environment(
         base.stroke(
             &grid_stroke,
             Affine::IDENTITY,
-            Color::from_rgba8(32, 40, 62, 165),
+            grid_col,
             None,
             &Line::new(a, b),
         );
@@ -638,7 +885,7 @@ fn build_static_environment(
         base.stroke(
             &grid_stroke,
             Affine::IDENTITY,
-            Color::from_rgba8(32, 40, 62, 165),
+            grid_col,
             None,
             &Line::new(a, b),
         );
@@ -656,65 +903,109 @@ fn build_static_environment(
     border.line_to(b2);
     border.line_to(b3);
     border.close_path();
+
     let border_col = match zone {
-        Act1ZoneId::EvictionTransformerBoss => palette::ACID_MAGENTA,
-        Act1ZoneId::TransformerYardRun2 => palette::SODIUM_AMBER,
+        Act1ZoneId::Stage4BoilerMidBoss => palette::SODIUM_AMBER,
+        Act1ZoneId::Stage5UBahnTunnel => Color::from_rgba8(230, 190, 58, 255),
+        Act1ZoneId::Stage7SwitchyardGauntlet
+        | Act1ZoneId::Stage8SubstationBoss
+        | Act1ZoneId::BSideKottiUnderground => palette::ACID_MAGENTA,
         _ => palette::NEON_CYAN_OSC,
     };
     base.stroke(
-        &Stroke::new(2.0 * zoom),
+        &Stroke::new(2.2 * zoom),
         Affine::IDENTITY,
-        palette::with_alpha(border_col, 0.35),
+        palette::with_alpha(border_col, 0.45),
         None,
         &border,
     );
-
-    // Wet puddles with planar inverted neon reflection spills (using permitted vector gradients)
-    let puddle_specs = [
-        (Vec2::new(-3.2, 2.2), 2.1, palette::NEON_CYAN_OSC),
-        (Vec2::new(4.4, -1.8), 1.9, palette::ACID_MAGENTA),
-        (Vec2::new(-6.0, -2.5), 1.6, palette::SODIUM_AMBER),
-    ];
-    for (p_pos, r, neon_col) in puddle_specs {
-        let c = iso.project_ground(p_pos, viewport);
-        let rx = r * scale as f64 * 0.9;
-        let ry = rx * 0.5;
-        let puddle = Ellipse::new(c, (rx, ry), 0.0);
-        base.fill(
-            Fill::NonZero,
-            Affine::IDENTITY,
-            Color::from_rgba8(11, 14, 24, 225),
-            None,
-            &puddle,
-        );
-        let grad = Gradient::new_radial(c, ry as f32 * 1.4).with_stops([
-            ColorStop::from((0.0, palette::with_alpha(neon_col, 0.36))),
-            ColorStop::from((1.0, palette::with_alpha(neon_col, 0.0))),
-        ]);
-        base.fill(
-            Fill::NonZero,
-            Affine::IDENTITY,
-            &Brush::Gradient(grad),
-            None,
-            &puddle,
-        );
-        base.stroke(
-            &Stroke::new(1.5 * zoom),
-            Affine::IDENTITY,
-            palette::with_alpha(neon_col, 0.42),
-            None,
-            &puddle,
-        );
+    if matches!(
+        zone,
+        Act1ZoneId::Stage7SwitchyardGauntlet | Act1ZoneId::BSideKottiUnderground
+    ) {
         emissive.stroke(
-            &Stroke::new(2.4 * zoom),
+            &Stroke::new(3.0 * zoom),
             Affine::IDENTITY,
-            palette::with_alpha(neon_col, 0.32),
+            palette::with_alpha(palette::ACID_MAGENTA, 0.5),
             None,
-            &puddle,
+            &border,
         );
     }
 
-    // Outer floor ink outline (drawn before back-wall buildings so facades sit cleanly in front)
+    // Stage 5 U8 Tunnel: Yellow tactile steel platform edge stripe along south/north edges
+    if zone == Act1ZoneId::Stage5UBahnTunnel {
+        let s0 = iso.project_ground(Vec2::new(-arena_half_size.x, arena_half_size.y - 0.55), viewport);
+        let s1 = iso.project_ground(Vec2::new(arena_half_size.x, arena_half_size.y - 0.55), viewport);
+        let yellow_strip = Line::new(s0, s1);
+        base.stroke(
+            &Stroke::new(5.5 * zoom),
+            Affine::IDENTITY,
+            Color::from_rgba8(224, 184, 48, 220),
+            None,
+            &yellow_strip,
+        );
+        let n0 = iso.project_ground(Vec2::new(-arena_half_size.x, -arena_half_size.y + 0.35), viewport);
+        let n1 = iso.project_ground(Vec2::new(arena_half_size.x, -arena_half_size.y + 0.35), viewport);
+        base.stroke(
+            &Stroke::new(4.0 * zoom),
+            Affine::IDENTITY,
+            Color::from_rgba8(48, 128, 138, 200),
+            None,
+            &Line::new(n0, n1),
+        );
+    }
+
+    // Wet puddles with planar inverted neon reflection spills (outdoor street/courtyard/substation)
+    if !matches!(
+        zone,
+        Act1ZoneId::Stage5UBahnTunnel | Act1ZoneId::Act1Victory
+    ) {
+        let puddle_specs = [
+            (Vec2::new(-3.2, 2.2), 2.1, palette::NEON_CYAN_OSC),
+            (Vec2::new(4.4, -1.8), 1.9, palette::ACID_MAGENTA),
+            (Vec2::new(-6.0, -2.5), 1.6, palette::SODIUM_AMBER),
+        ];
+        for (p_pos, r, neon_col) in puddle_specs {
+            let c = iso.project_ground(p_pos, viewport);
+            let rx = r * scale as f64 * 0.9;
+            let ry = rx * 0.5;
+            let puddle = Ellipse::new(c, (rx, ry), 0.0);
+            base.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                Color::from_rgba8(11, 14, 24, 225),
+                None,
+                &puddle,
+            );
+            let grad = Gradient::new_radial(c, ry as f32 * 1.4).with_stops([
+                ColorStop::from((0.0, palette::with_alpha(neon_col, 0.36))),
+                ColorStop::from((1.0, palette::with_alpha(neon_col, 0.0))),
+            ]);
+            base.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                &Brush::Gradient(grad),
+                None,
+                &puddle,
+            );
+            base.stroke(
+                &Stroke::new(1.5 * zoom),
+                Affine::IDENTITY,
+                palette::with_alpha(neon_col, 0.42),
+                None,
+                &puddle,
+            );
+            emissive.stroke(
+                &Stroke::new(2.4 * zoom),
+                Affine::IDENTITY,
+                palette::with_alpha(neon_col, 0.32),
+                None,
+                &puddle,
+            );
+        }
+    }
+
+    // Outer floor ink outline
     base.stroke(
         &Stroke::new(3.0 * zoom),
         Affine::IDENTITY,
@@ -723,11 +1014,10 @@ fn build_static_environment(
         &floor,
     );
 
-    // Back-wall Berlin Altbau / Späti facades framing the northern (-X, -Y) horizon
+    // Back-wall Berlin architectural framing per Act I biome
+    let wall_scale = (scale as f64 / 44.0) * 1.05;
     match zone {
-        Act1ZoneId::SpaetiAlleyRun1 | Act1ZoneId::TitleIntro | Act1ZoneId::Act1Victory => {
-            let wall_scale = (scale as f64 / 44.0) * 1.05;
-            // Flanking Altbau wall modules
+        Act1ZoneId::Stage1SpaetiRain | Act1ZoneId::Act1Victory => {
             let left_wall = iso.project_ground(Vec2::new(-hx + 0.4, -2.5), viewport);
             base.append(
                 &svg.altbau_wall_module.scene,
@@ -739,7 +1029,6 @@ fn build_static_environment(
                 Some(Affine::translate((right_wall.x, right_wall.y)) * Affine::scale(wall_scale)),
             );
 
-            // Hero Späti corner storefront anchored at the back corner (-3.0, -hy)
             let spaeti_pt = iso.project_ground(Vec2::new(-2.8, -hy - 0.5), viewport);
             let spaeti_s = wall_scale * 1.12;
             base.append(
@@ -747,7 +1036,7 @@ fn build_static_environment(
                 Some(Affine::translate((spaeti_pt.x, spaeti_pt.y)) * Affine::scale(spaeti_s)),
             );
 
-            // Späti emissive awning neon lines + sodium streetlight bulb
+            // Späti emissive awning neon tubes + sodium streetlight
             let tube_cyan = Line::new(
                 Point::new(spaeti_pt.x - 120.0 * spaeti_s, spaeti_pt.y - 89.0 * spaeti_s),
                 Point::new(spaeti_pt.x - 20.0 * spaeti_s, spaeti_pt.y - 39.0 * spaeti_s),
@@ -770,7 +1059,8 @@ fn build_static_environment(
                 None,
                 &tube_mag,
             );
-            let lamp_c = Point::new(spaeti_pt.x - 218.0 * spaeti_s, spaeti_pt.y - 150.0 * spaeti_s);
+            let lamp_c =
+                Point::new(spaeti_pt.x - 218.0 * spaeti_s, spaeti_pt.y - 150.0 * spaeti_s);
             emissive.fill(
                 Fill::NonZero,
                 Affine::IDENTITY,
@@ -779,23 +1069,410 @@ fn build_static_environment(
                 &Ellipse::new(lamp_c, (9.0 * spaeti_s, 4.5 * spaeti_s), 0.0),
             );
         }
-        Act1ZoneId::TransformerYardRun2 | Act1ZoneId::EvictionTransformerBoss => {
-            let wall_scale = (scale as f64 / 44.0) * 1.1;
-            let positions = [
-                Vec2::new(-hx + 0.5, -4.5),
-                Vec2::new(-4.5, -hy + 0.5),
-                Vec2::new(2.0, -hy + 0.5),
-                Vec2::new(8.0, -hy + 0.5),
+        Act1ZoneId::Stage2BackAlley => {
+            let wall_positions = [
+                Vec2::new(-hx + 0.4, -3.5),
+                Vec2::new(-hx + 0.4, 1.5),
+                Vec2::new(-5.5, -hy + 0.3),
+                Vec2::new(0.5, -hy + 0.3),
+                Vec2::new(6.2, -hy + 0.3),
             ];
-            for pos in positions {
-                let pt = iso.project_ground(pos, viewport);
+            for (idx, pos) in wall_positions.iter().enumerate() {
+                let pt = iso.project_ground(*pos, viewport);
                 base.append(
                     &svg.altbau_wall_module.scene,
-                    Some(Affine::translate((pt.x, pt.y)) * Affine::scale(wall_scale)),
+                    Some(Affine::translate((pt.x, pt.y)) * Affine::scale(wall_scale * 1.08)),
+                );
+                if idx % 2 == 0 {
+                    let lamp_pt = Point::new(pt.x, pt.y - 115.0 * wall_scale);
+                    emissive.fill(
+                        Fill::NonZero,
+                        Affine::IDENTITY,
+                        palette::with_alpha(palette::SODIUM_AMBER, 0.72),
+                        None,
+                        &Ellipse::new(lamp_pt, (8.0 * zoom, 5.0 * zoom), 0.0),
+                    );
+                }
+            }
+        }
+        Act1ZoneId::Stage3AltbauHinterhof | Act1ZoneId::Stage4BoilerMidBoss => {
+            let court_s = wall_scale * 1.06;
+            let left_wing = iso.project_ground(Vec2::new(-hx + 0.5, -3.2), viewport);
+            base.append(
+                &svg.altbau_wall_module.scene,
+                Some(Affine::translate((left_wing.x, left_wing.y)) * Affine::scale(court_s)),
+            );
+            let center_court = iso.project_ground(Vec2::new(-1.5, -hy - 0.3), viewport);
+            base.append(
+                &svg.hinterhof_courtyard_facade.scene,
+                Some(Affine::translate((center_court.x, center_court.y)) * Affine::scale(court_s)),
+            );
+            let right_court = iso.project_ground(Vec2::new(6.5, -hy + 0.2), viewport);
+            base.append(
+                &svg.altbau_wall_module.scene,
+                Some(Affine::translate((right_court.x, right_court.y)) * Affine::scale(court_s)),
+            );
+
+            // Courtyard sodium lamp emissive bloom
+            let lamp_c = Point::new(
+                center_court.x - 118.0 * court_s,
+                center_court.y - 126.0 * court_s,
+            );
+            emissive.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                palette::SODIUM_AMBER,
+                None,
+                &Ellipse::new(lamp_c, (10.0 * court_s, 10.0 * court_s), 0.0),
+            );
+
+            if zone == Act1ZoneId::Stage4BoilerMidBoss {
+                // Soft warm amber boiler haze along back archway so brick & lamp stay crisp
+                let haze_pt = Point::new(center_court.x, center_court.y - 48.0 * court_s);
+                let haze_r = 165.0 * zoom;
+                let haze = Ellipse::new(haze_pt, (haze_r, 78.0 * zoom), 0.0);
+                let haze_grad = Gradient::new_radial(haze_pt, haze_r as f32).with_stops([
+                    ColorStop::from((0.0, palette::with_alpha(palette::SODIUM_AMBER, 0.16))),
+                    ColorStop::from((0.65, palette::with_alpha(palette::SODIUM_AMBER, 0.06))),
+                    ColorStop::from((1.0, palette::with_alpha(palette::SODIUM_AMBER, 0.0))),
+                ]);
+                emissive.fill(
+                    Fill::NonZero,
+                    Affine::IDENTITY,
+                    &Brush::Gradient(haze_grad),
+                    None,
+                    &haze,
                 );
             }
         }
-        Act1ZoneId::NeukoellnWgHub => {}
+        Act1ZoneId::Stage5UBahnTunnel => {
+            let tunnel_s = wall_scale * 1.12;
+            let wall_anchors = [
+                Vec2::new(-5.8, -hy + 0.2),
+                Vec2::new(2.5, -hy + 0.2),
+            ];
+            for anchor in wall_anchors {
+                let pt = iso.project_ground(anchor, viewport);
+                base.append(
+                    &svg.ubahn_tunnel_wall.scene,
+                    Some(Affine::translate((pt.x, pt.y)) * Affine::scale(tunnel_s)),
+                );
+                let tube_cyan = Line::new(
+                    Point::new(pt.x - 186.0 * tunnel_s, pt.y - 166.0 * tunnel_s),
+                    Point::new(pt.x - 112.0 * tunnel_s, pt.y - 129.0 * tunnel_s),
+                );
+                let tube_amber = Line::new(
+                    Point::new(pt.x - 88.0 * tunnel_s, pt.y - 117.0 * tunnel_s),
+                    Point::new(pt.x - 16.0 * tunnel_s, pt.y - 81.0 * tunnel_s),
+                );
+                emissive.stroke(
+                    &Stroke::new(4.5 * zoom),
+                    Affine::IDENTITY,
+                    palette::NEON_CYAN_OSC,
+                    None,
+                    &tube_cyan,
+                );
+                emissive.stroke(
+                    &Stroke::new(4.5 * zoom),
+                    Affine::IDENTITY,
+                    palette::SODIUM_AMBER,
+                    None,
+                    &tube_amber,
+                );
+            }
+        }
+        Act1ZoneId::Stage6RelayPerimeter
+        | Act1ZoneId::Stage7SwitchyardGauntlet
+        | Act1ZoneId::BSideKottiUnderground => {
+            let is_phrygian = matches!(
+                zone,
+                Act1ZoneId::Stage7SwitchyardGauntlet | Act1ZoneId::BSideKottiUnderground
+            );
+            if zone == Act1ZoneId::BSideKottiUnderground {
+                let pt = iso.project_ground(Vec2::new(-2.0, -hy + 0.2), viewport);
+                base.append(
+                    &svg.ubahn_tunnel_wall.scene,
+                    Some(Affine::translate((pt.x, pt.y)) * Affine::scale(wall_scale * 1.1)),
+                );
+            }
+            let block_positions = [
+                Vec2::new(-hx + 0.6, -4.5),
+                Vec2::new(-4.8, -hy + 0.4),
+                Vec2::new(2.2, -hy + 0.4),
+                Vec2::new(8.2, -hy + 0.4),
+            ];
+            for pos in block_positions {
+                draw_brutalist_substation_block(
+                    base,
+                    emissive,
+                    iso.project_ground(pos, viewport),
+                    wall_scale,
+                    if is_phrygian {
+                        palette::ACID_MAGENTA
+                    } else {
+                        palette::NEON_CYAN_OSC
+                    },
+                );
+            }
+        }
+        Act1ZoneId::Stage8SubstationBoss => {
+            let block_positions = [
+                Vec2::new(-hx + 0.6, -5.0),
+                Vec2::new(-5.5, -hy + 0.5),
+                Vec2::new(0.0, -hy + 0.5),
+                Vec2::new(5.5, -hy + 0.5),
+                Vec2::new(9.8, -hy + 0.5),
+            ];
+            for pos in block_positions {
+                let pt = iso.project_ground(pos, viewport);
+                base.append(
+                    &svg.altbau_wall_module.scene,
+                    Some(Affine::translate((pt.x, pt.y)) * Affine::scale(wall_scale * 1.05)),
+                );
+                draw_brutalist_substation_block(
+                    base,
+                    emissive,
+                    pt,
+                    wall_scale * 0.92,
+                    palette::SODIUM_AMBER,
+                );
+            }
+        }
+        Act1ZoneId::NeukoellnWgStudio => {}
+    }
+}
+
+fn draw_brutalist_substation_block(
+    base: &mut vello::Scene,
+    emissive: &mut vello::Scene,
+    anchor: Point,
+    s: f64,
+    rim_col: Color,
+) {
+    let w = 68.0 * s;
+    let d = 34.0 * s;
+    let h = 92.0 * s;
+    let top = [
+        Point::new(anchor.x, anchor.y - h - d),
+        Point::new(anchor.x + w, anchor.y - h),
+        Point::new(anchor.x, anchor.y - h + d),
+        Point::new(anchor.x - w, anchor.y - h),
+    ];
+    let left_bot = Point::new(anchor.x - w, anchor.y);
+    let mid_bot = Point::new(anchor.x, anchor.y + d);
+    let right_bot = Point::new(anchor.x + w, anchor.y);
+
+    let mut roof = BezPath::new();
+    roof.move_to(top[0]);
+    roof.line_to(top[1]);
+    roof.line_to(top[2]);
+    roof.line_to(top[3]);
+    roof.close_path();
+
+    let mut left_face = BezPath::new();
+    left_face.move_to(top[3]);
+    left_face.line_to(top[2]);
+    left_face.line_to(mid_bot);
+    left_face.line_to(left_bot);
+    left_face.close_path();
+
+    let mut right_face = BezPath::new();
+    right_face.move_to(top[2]);
+    right_face.line_to(top[1]);
+    right_face.line_to(right_bot);
+    right_face.line_to(mid_bot);
+    right_face.close_path();
+
+    base.fill(
+        Fill::NonZero,
+        Affine::IDENTITY,
+        Color::from_rgba8(54, 62, 78, 255),
+        None,
+        &roof,
+    );
+    base.fill(
+        Fill::NonZero,
+        Affine::IDENTITY,
+        palette::CONCRETE_BRUTAL,
+        None,
+        &left_face,
+    );
+    base.fill(
+        Fill::NonZero,
+        Affine::IDENTITY,
+        palette::CONCRETE_SHADOW,
+        None,
+        &right_face,
+    );
+    let ink = Stroke::new(2.6 * s).with_join(Join::Round);
+    for face in [&roof, &left_face, &right_face] {
+        base.stroke(&ink, Affine::IDENTITY, palette::INK_PRIMARY, None, face);
+    }
+
+    let rim = Line::new(top[3], top[2]);
+    let rim_r = Line::new(top[2], top[1]);
+    for line in [&rim, &rim_r] {
+        base.stroke(
+            &Stroke::new(2.4 * s),
+            Affine::IDENTITY,
+            palette::with_alpha(rim_col, 0.78),
+            None,
+            line,
+        );
+        emissive.stroke(
+            &Stroke::new(2.8 * s),
+            Affine::IDENTITY,
+            palette::with_alpha(rim_col, 0.65),
+            None,
+            line,
+        );
+    }
+}
+
+fn draw_stage8_phase_lighting(
+    base: &mut vello::Scene,
+    emissive: &mut vello::Scene,
+    snapshot: &RenderSnapshot,
+    viewport: Vec2,
+    iso: Isometric2To1,
+) {
+    let boss_phase = snapshot
+        .enemies
+        .iter()
+        .find(|e| e.kind == EnemyKind::EvictionTransformerBoss)
+        .map(|b| b.boss_phase)
+        .unwrap_or(1);
+    let accent = match boss_phase {
+        0 | 1 => palette::SODIUM_AMBER,
+        2 => palette::NEON_CYAN_OSC,
+        _ => palette::ACID_MAGENTA,
+    };
+
+    let hx = snapshot.arena_half_size.x;
+    let hy = snapshot.arena_half_size.y;
+    let b0 = iso.project_ground(Vec2::new(-hx, -hy), viewport);
+    let b1 = iso.project_ground(Vec2::new(hx, -hy), viewport);
+    let b2 = iso.project_ground(Vec2::new(hx, hy), viewport);
+    let b3 = iso.project_ground(Vec2::new(-hx, hy), viewport);
+    let mut border = BezPath::new();
+    border.move_to(b0);
+    border.line_to(b1);
+    border.line_to(b2);
+    border.line_to(b3);
+    border.close_path();
+
+    let z = iso.zoom as f64;
+    let pulse = 0.55 + snapshot.clock.beat_pulse.clamp(0.0, 1.0) * 0.4;
+    base.stroke(
+        &Stroke::new(3.2 * z),
+        Affine::IDENTITY,
+        palette::with_alpha(accent, pulse * 0.75),
+        None,
+        &border,
+    );
+    emissive.stroke(
+        &Stroke::new(4.5 * z),
+        Affine::IDENTITY,
+        palette::with_alpha(accent, pulse * 0.75),
+        None,
+        &border,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_ubahn_rail_surge(
+    base: &mut vello::Scene,
+    emissive: &mut vello::Scene,
+    surge: RailSurgeSnapshot,
+    arena_half_size: Vec2,
+    tick: u64,
+    telemetry: &AudioTelemetry,
+    viewport: Vec2,
+    iso: Isometric2To1,
+) {
+    if !surge.active && !surge.telegraphing {
+        return;
+    }
+    let hx = arena_half_size.x;
+    let p0 = iso.project_ground(Vec2::new(-hx, surge.y_min), viewport);
+    let p1 = iso.project_ground(Vec2::new(hx, surge.y_min), viewport);
+    let p2 = iso.project_ground(Vec2::new(hx, surge.y_max), viewport);
+    let p3 = iso.project_ground(Vec2::new(-hx, surge.y_max), viewport);
+
+    let mut lane = BezPath::new();
+    lane.move_to(p0);
+    lane.line_to(p1);
+    lane.line_to(p2);
+    lane.line_to(p3);
+    lane.close_path();
+
+    let z = iso.zoom as f64;
+    if surge.active {
+        base.fill(
+            Fill::NonZero,
+            Affine::IDENTITY,
+            palette::with_alpha(palette::ACID_MAGENTA, 0.34),
+            None,
+            &lane,
+        );
+        base.stroke(
+            &Stroke::new(3.0 * z),
+            Affine::IDENTITY,
+            palette::ACID_MAGENTA,
+            None,
+            &lane,
+        );
+        emissive.fill(
+            Fill::NonZero,
+            Affine::IDENTITY,
+            palette::with_alpha(palette::ACID_MAGENTA, 0.28),
+            None,
+            &lane,
+        );
+        emissive.stroke(
+            &Stroke::new(4.2 * z),
+            Affine::IDENTITY,
+            palette::ACID_MAGENTA,
+            None,
+            &lane,
+        );
+
+        let y_mid = (surge.y_min + surge.y_max) * 0.5;
+        let rail_a = iso.project_point(Vec3::new(-hx, y_mid, 0.25), viewport);
+        let rail_b = iso.project_point(Vec3::new(hx, y_mid, 0.25), viewport);
+        let bolt = construct_waveform_slash(rail_a, rail_b, &telemetry.waveform[0..32], 14.0 * z);
+        base.stroke(&Stroke::new(3.2 * z), Affine::IDENTITY, palette::WHITE, None, &bolt);
+        emissive.stroke(
+            &Stroke::new(4.5 * z),
+            Affine::IDENTITY,
+            palette::ACID_MAGENTA,
+            None,
+            &bolt,
+        );
+    } else {
+        // Telegraphing warning pulse
+        let blink = 0.35 + 0.45 * ((tick as f32 / 120.0) * 18.0).sin().abs();
+        base.fill(
+            Fill::NonZero,
+            Affine::IDENTITY,
+            palette::with_alpha(palette::SODIUM_AMBER, blink * 0.25),
+            None,
+            &lane,
+        );
+        base.stroke(
+            &Stroke::new(2.2 * z),
+            Affine::IDENTITY,
+            palette::with_alpha(palette::ACID_MAGENTA, blink),
+            None,
+            &lane,
+        );
+        emissive.stroke(
+            &Stroke::new(2.8 * z),
+            Affine::IDENTITY,
+            palette::with_alpha(palette::ACID_MAGENTA, blink * 0.8),
+            None,
+            &lane,
+        );
     }
 }
 
@@ -813,31 +1490,59 @@ fn draw_berlin_skyline(
     let parallax_x = (-iso.camera_world.x + iso.camera_world.y) as f64 * 4.5;
     let stroke_w = 0.8 * iso.stroke_scale(1.8) as f64;
 
-    // Subtle twilight gradient wash at top of sky
-    let sky_grad = Gradient::new_linear((0.0, 0.0), (0.0, horizon_y * 1.4)).with_stops([
-        ColorStop::from((0.0, Color::from_rgba8(12, 15, 26, 255))),
-        ColorStop::from((1.0, Color::from_rgba8(22, 27, 45, 255))),
+    let (sky_top, sky_bot) = match zone {
+        Act1ZoneId::Act1Victory => (
+            Color::from_rgba8(24, 24, 48, 255),
+            Color::from_rgba8(62, 42, 58, 255),
+        ),
+        Act1ZoneId::Stage7SwitchyardGauntlet
+        | Act1ZoneId::Stage8SubstationBoss
+        | Act1ZoneId::BSideKottiUnderground => (
+            Color::from_rgba8(14, 10, 24, 255),
+            Color::from_rgba8(38, 16, 40, 255),
+        ),
+        Act1ZoneId::Stage4BoilerMidBoss => (
+            Color::from_rgba8(18, 14, 22, 255),
+            Color::from_rgba8(42, 26, 22, 255),
+        ),
+        _ => (
+            Color::from_rgba8(12, 15, 26, 255),
+            Color::from_rgba8(22, 27, 45, 255),
+        ),
+    };
+    let sky_grad = Gradient::new_linear((0.0, -48.0), (0.0, horizon_y * 1.45)).with_stops([
+        ColorStop::from((0.0, sky_top)),
+        ColorStop::from((1.0, sky_bot)),
     ]);
     base.fill(
         Fill::NonZero,
         Affine::IDENTITY,
         &Brush::Gradient(sky_grad),
         None,
-        &Rect::new(0.0, 0.0, w, horizon_y * 1.5),
+        &Rect::new(-48.0, -48.0, w + 48.0, horizon_y * 1.5),
     );
 
     let skyline_fill = Color::from_rgba8(19, 24, 39, 255);
-    let skyline_edge = Color::from_rgba8(38, 47, 74, 210);
+    let skyline_edge = if matches!(
+        zone,
+        Act1ZoneId::Stage7SwitchyardGauntlet
+            | Act1ZoneId::Stage8SubstationBoss
+            | Act1ZoneId::BSideKottiUnderground
+    ) {
+        palette::with_alpha(palette::ACID_MAGENTA, 0.52)
+    } else {
+        Color::from_rgba8(38, 47, 74, 210)
+    };
     let mut blocks = BezPath::new();
-    blocks.move_to(Point::new(0.0, horizon_y + 120.0));
+    blocks.move_to(Point::new(-48.0, horizon_y + 120.0));
     let heights = [48.0, 74.0, 42.0, 88.0, 62.0, 96.0, 52.0, 68.0, 82.0, 44.0, 64.0];
-    let step_w = w / (heights.len() as f64 - 1.0);
+    let step_w = (w + 96.0) / (heights.len() as f64 - 1.0);
     for (i, &bh) in heights.iter().enumerate() {
-        let bx = (i as f64 * step_w + parallax_x * 0.25).clamp(-step_w, w + step_w);
+        let bx = (-48.0 + i as f64 * step_w + parallax_x * 0.25).clamp(-step_w, w + step_w);
         blocks.line_to(Point::new(bx, horizon_y - bh * (h / 1080.0)));
         blocks.line_to(Point::new(bx + step_w * 0.72, horizon_y - bh * (h / 1080.0)));
     }
-    blocks.line_to(Point::new(w, horizon_y + 120.0));
+    blocks.line_to(Point::new(w + 48.0, horizon_y + 120.0));
     blocks.close_path();
     base.fill(Fill::NonZero, Affine::IDENTITY, skyline_fill, None, &blocks);
     base.stroke(
@@ -873,7 +1578,12 @@ fn draw_berlin_skyline(
         None,
         &sphere,
     );
-    let beacon_col = if zone == Act1ZoneId::EvictionTransformerBoss {
+    let beacon_col = if matches!(
+        zone,
+        Act1ZoneId::Stage7SwitchyardGauntlet
+            | Act1ZoneId::Stage8SubstationBoss
+            | Act1ZoneId::BSideKottiUnderground
+    ) {
         palette::ACID_MAGENTA
     } else {
         palette::SODIUM_AMBER
@@ -937,13 +1647,24 @@ fn draw_architectural_equalizers(
     viewport: Vec2,
     iso: Isometric2To1,
 ) {
-    if snapshot.zone == Act1ZoneId::NeukoellnWgHub {
+    if matches!(
+        snapshot.zone,
+        Act1ZoneId::NeukoellnWgStudio | Act1ZoneId::Act1Victory
+    ) {
         return;
     }
     let scale = iso.effective_scale() as f64;
     let zoom = iso.zoom as f64;
     let hx = snapshot.arena_half_size.x;
     let hy = snapshot.arena_half_size.y;
+
+    let height_mult = match snapshot.zone {
+        Act1ZoneId::Stage6RelayPerimeter
+        | Act1ZoneId::Stage7SwitchyardGauntlet
+        | Act1ZoneId::Stage8SubstationBoss
+        | Act1ZoneId::BSideKottiUnderground => 1.42,
+        _ => 1.0,
+    };
 
     let anchors = [
         Vec2::new(-hx + 0.5, -4.5),
@@ -959,7 +1680,7 @@ fn draw_architectural_equalizers(
             let bin_idx = (col_idx * 8 + b * 2).min(telemetry.fft_bins.len() - 1);
             let mag = telemetry.fft_bins[bin_idx].clamp(0.05, 1.0) as f64;
             let bx = base_pt.x + ((b as f64) - 2.5) * 5.2 * (scale / 44.0);
-            let bar_h = mag * 72.0 * zoom;
+            let bar_h = mag * 72.0 * zoom * height_mult;
             let bar_w = 3.2 * zoom;
             let y_base = base_pt.y - 36.0 * zoom;
             let rect = Rect::new(bx - bar_w * 0.5, y_base - bar_h, bx + bar_w * 0.5, y_base);
@@ -1008,7 +1729,13 @@ fn draw_pad_field(
         ColorStop::from((0.75, palette::with_alpha(stroke_col, 0.16))),
         ColorStop::from((1.0, palette::with_alpha(stroke_col, 0.42))),
     ]);
-    base.fill(Fill::NonZero, Affine::IDENTITY, &Brush::Gradient(fill_grad), None, &ring);
+    base.fill(
+        Fill::NonZero,
+        Affine::IDENTITY,
+        &Brush::Gradient(fill_grad),
+        None,
+        &ring,
+    );
     base.stroke(
         &Stroke::new(2.2 * iso.zoom as f64),
         Affine::IDENTITY,
@@ -1056,12 +1783,16 @@ fn draw_aoi(
     let ground = iso.project_ground(snapshot.player.pos, viewport);
     let rig_scale = 0.92 * iso.zoom as f64;
     let rig_xform = Affine::translate((ground.x, ground.y)) * Affine::scale(rig_scale);
+    let pal = aoi_palette_colors(snapshot.player.palette);
 
     let to_screen = |v: Vec2| -> Point {
-        Point::new(ground.x + v.x as f64 * rig_scale, ground.y + v.y as f64 * rig_scale)
+        Point::new(
+            ground.x + v.x as f64 * rig_scale,
+            ground.y + v.y as f64 * rig_scale,
+        )
     };
 
-    // 1. Dash afterimage silhouette
+    // 1. Dash afterimage silhouette tinted by active AoiPaletteId
     if pose.dash_afterimage_alpha > 0.01 {
         let trail_dir = if snapshot.player.vel.length_squared() > 0.01 {
             -snapshot.player.vel.normalize()
@@ -1069,7 +1800,7 @@ fn draw_aoi(
             Vec2::new(-pose.facing_sign, 0.0)
         };
         let ghost_ground = iso.project_ground(snapshot.player.pos + trail_dir * 0.65, viewport);
-        let ghost_col = palette::with_alpha(palette::NEON_CYAN_OSC, pose.dash_afterimage_alpha * 0.5);
+        let ghost_col = palette::with_alpha(pal.afterimage, pose.dash_afterimage_alpha * 0.55);
         let ghost_mid = Point::new(
             ghost_ground.x + (pose.pelvis.x + pose.torso_top.x) as f64 * 0.5 * rig_scale,
             ghost_ground.y + (pose.pelvis.y + pose.torso_top.y) as f64 * 0.5 * rig_scale,
@@ -1079,7 +1810,6 @@ fn draw_aoi(
         emissive.fill(Fill::NonZero, Affine::IDENTITY, ghost_col, None, &ghost_body);
     }
 
-    // Determine back vs front limbs based on facing sign
     let (far_leg, near_leg) = if pose.facing_sign >= 0.0 {
         (&pose.left_leg, &pose.right_leg)
     } else {
@@ -1105,7 +1835,7 @@ fn draw_aoi(
         &pose.jacket_tail_path,
         rig_xform,
         10.5 * rig_scale,
-        palette::AOI_JACKET_SHADOW,
+        pal.sleeve_shadow,
         palette::INK_PRIMARY,
     );
 
@@ -1118,8 +1848,18 @@ fn draw_aoi(
         rig_scale,
         pose.facing_sign as f64,
         true,
+        &pal,
     );
-    draw_aoi_arm(base, emissive, far_arm, to_screen, rig_scale, true, telemetry);
+    draw_aoi_arm(
+        base,
+        emissive,
+        far_arm,
+        to_screen,
+        rig_scale,
+        true,
+        telemetry,
+        &pal,
+    );
     stroke_verlet_ribbon(
         base,
         &pose.hair_paths[2],
@@ -1129,7 +1869,7 @@ fn draw_aoi(
         palette::INK_PRIMARY,
     );
 
-    // 4. SVG Torso + Oversized MA-1 Olive Jacket
+    // 4. SVG Torso + Palette Jacket Overlay Trim
     let torso_mid = to_screen((pose.pelvis + pose.torso_top) * 0.5);
     let torso_xform = Affine::translate((torso_mid.x, torso_mid.y))
         * Affine::rotate(pose.torso_tilt_rad as f64)
@@ -1138,13 +1878,52 @@ fn draw_aoi(
             rig_scale * 0.85 * pose.squash_scale.y as f64,
         );
     base.append(&svg.torso_jacket.scene, Some(torso_xform));
+    if pal.is_custom_tint {
+        let mut jacket_l = BezPath::new();
+        jacket_l.move_to(Point::new(-24.0, -24.0));
+        jacket_l.line_to(Point::new(-10.0, -24.0));
+        jacket_l.line_to(Point::new(-9.0, 22.0));
+        jacket_l.line_to(Point::new(-22.0, 20.0));
+        jacket_l.close_path();
+        let mut jacket_r = BezPath::new();
+        jacket_r.move_to(Point::new(10.0, -24.0));
+        jacket_r.line_to(Point::new(24.0, -24.0));
+        jacket_r.line_to(Point::new(22.0, 20.0));
+        jacket_r.line_to(Point::new(9.0, 22.0));
+        jacket_r.close_path();
+        base.fill(
+            Fill::NonZero,
+            torso_xform,
+            palette::with_alpha(pal.sleeve_lit, 0.88),
+            None,
+            &jacket_l,
+        );
+        base.fill(
+            Fill::NonZero,
+            torso_xform,
+            palette::with_alpha(pal.sleeve_shadow, 0.88),
+            None,
+            &jacket_r,
+        );
+        for trim_x in [-10.0_f64, 10.0] {
+            let trim = Line::new((trim_x, -22.0), (trim_x, 18.0));
+            base.stroke(&Stroke::new(2.0), torso_xform, pal.accent, None, &trim);
+            emissive.stroke(
+                &Stroke::new(2.2),
+                torso_xform,
+                palette::with_alpha(pal.accent, 0.75),
+                None,
+                &trim,
+            );
+        }
+    }
 
     // 5. Modular pocket synth Verlet patch cables
     for (idx, cable) in pose.cable_paths.iter().enumerate() {
         let cable_col = if idx == 0 {
             palette::ACID_MAGENTA
         } else {
-            palette::NEON_CYAN_OSC
+            pal.accent
         };
         stroke_verlet_ribbon(
             base,
@@ -1172,11 +1951,12 @@ fn draw_aoi(
         rig_scale,
         pose.facing_sign as f64,
         false,
+        &pal,
     );
 
-    // 7. Side-swept temple hair lock behind facial features + SVG Head & Expression Overlay
-    let side_bang_xform = rig_xform
-        * Affine::translate((pose.facing_sign as f64 * -9.0, 0.0));
+    // 7. Side-swept temple hair lock + SVG Head & Expression Overlay
+    let side_bang_xform =
+        rig_xform * Affine::translate((pose.facing_sign as f64 * -9.0, 0.0));
     stroke_verlet_ribbon(
         base,
         &pose.hair_paths[0],
@@ -1205,7 +1985,16 @@ fn draw_aoi(
     );
 
     // 9. Near arm (firing / synth hand)
-    draw_aoi_arm(base, emissive, near_arm, to_screen, rig_scale, false, telemetry);
+    draw_aoi_arm(
+        base,
+        emissive,
+        near_arm,
+        to_screen,
+        rig_scale,
+        false,
+        telemetry,
+        &pal,
+    );
 
     // 10. Diegetic Voice Heat & Polyphony arc around Aoi's ground ring
     let heat_norm = (snapshot.player.voice_heat / 100.0).clamp(0.0, 1.0);
@@ -1215,7 +2004,7 @@ fn draw_aoi(
         } else if heat_norm > 0.72 {
             palette::SODIUM_AMBER
         } else {
-            palette::NEON_CYAN_OSC
+            pal.accent
         };
         let arc_path = build_iso_arc(
             ground,
@@ -1271,6 +2060,7 @@ fn draw_aoi(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_aoi_leg(
     base: &mut vello::Scene,
     emissive: &mut vello::Scene,
@@ -1279,28 +2069,26 @@ fn draw_aoi_leg(
     rig_scale: f64,
     facing: f64,
     is_far: bool,
+    pal: &AoiPaletteColors,
 ) {
     let root = to_screen(leg.root);
     let mid = to_screen(leg.mid);
     let end = to_screen(leg.end);
 
     let skin_col = if is_far {
-        Color::from_rgba8(217, 180, 159, 255) // #D9B49F hard cel-shadow
+        Color::from_rgba8(217, 180, 159, 255)
     } else {
-        palette::SKIN_LIGHT // #F2D7C6
+        palette::SKIN_LIGHT
     };
     let sock_col = if is_far {
         Color::from_rgba8(15, 18, 28, 255)
     } else {
-        palette::INK_SECONDARY // #151926 black thigh-high knit socks
+        palette::INK_SECONDARY
     };
 
-    // Thigh (cargo hem -> knee skin) with crisp #0B0D14 obsidian outline
     stroke_outlined_limb(base, root, mid, 8.6 * rig_scale, 4.6 * rig_scale, skin_col);
-    // Shin (black thigh-high knit sock) with crisp #0B0D14 obsidian outline
     stroke_outlined_limb(base, mid, end, 7.6 * rig_scale, 4.6 * rig_scale, sock_col);
 
-    // Fuller chunky technical sneaker matching 04_ModelSheet_Aoi
     let toe: f64 = if facing >= 0.0 { 13.5 } else { -8.5 };
     let heel: f64 = if facing >= 0.0 { -8.5 } else { 13.5 };
     let x_min = heel.min(toe) * rig_scale;
@@ -1316,14 +2104,14 @@ fn draw_aoi_leg(
     base.fill(
         Fill::NonZero,
         Affine::IDENTITY,
-        palette::CONCRETE_SHADOW, // #1B202C upper body
+        pal.sneaker_upper,
         None,
         &upper_rect,
     );
     base.stroke(
         &Stroke::new(2.6 * rig_scale),
         Affine::IDENTITY,
-        palette::INK_PRIMARY, // #0B0D14
+        palette::INK_PRIMARY,
         None,
         &upper_rect,
     );
@@ -1338,19 +2126,19 @@ fn draw_aoi_leg(
     base.fill(
         Fill::NonZero,
         Affine::IDENTITY,
-        palette::CONCRETE_BRUTAL, // #2A3040 chunky sole
+        pal.sneaker_sole,
         None,
         &sole_rect,
     );
     base.stroke(
         &Stroke::new(2.4 * rig_scale),
         Affine::IDENTITY,
-        palette::INK_PRIMARY, // #0B0D14
+        palette::INK_PRIMARY,
         None,
         &sole_rect,
     );
 
-    // #00F5D4 accent stripe along sneaker side
+    // Palette-colored accent stripe along sneaker side
     let stripe = Line::new(
         (end.x + x_min + 2.5 * rig_scale, end.y - 1.2 * rig_scale),
         (end.x + x_max - 2.5 * rig_scale, end.y - 1.2 * rig_scale),
@@ -1358,19 +2146,20 @@ fn draw_aoi_leg(
     base.stroke(
         &Stroke::new(1.8 * rig_scale).with_caps(Cap::Round),
         Affine::IDENTITY,
-        palette::NEON_CYAN_OSC,
+        pal.accent,
         None,
         &stripe,
     );
     emissive.stroke(
         &Stroke::new(2.2 * rig_scale).with_caps(Cap::Round),
         Affine::IDENTITY,
-        palette::NEON_CYAN_OSC,
+        pal.accent,
         None,
         &stripe,
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_aoi_arm(
     base: &mut vello::Scene,
     emissive: &mut vello::Scene,
@@ -1379,41 +2168,40 @@ fn draw_aoi_arm(
     rig_scale: f64,
     is_far: bool,
     telemetry: &AudioTelemetry,
+    pal: &AoiPaletteColors,
 ) {
     let root = to_screen(arm.root);
     let mid = to_screen(arm.mid);
     let end = to_screen(arm.end);
 
     let sleeve_col = if is_far {
-        palette::AOI_JACKET_SHADOW
+        pal.sleeve_shadow
     } else {
-        palette::AOI_JACKET_OLIVE
+        pal.sleeve_lit
     };
 
-    // Oversized MA-1 sleeve upper & forearm
     stroke_outlined_limb(base, root, mid, 9.5 * rig_scale, 4.0 * rig_scale, sleeve_col);
     stroke_outlined_limb(base, mid, end, 8.8 * rig_scale, 4.0 * rig_scale, sleeve_col);
 
-    // Glowing #00F5D4 oscilloscope cuff ring near wrist
+    // Palette-colored glowing oscilloscope cuff ring near wrist
     let cuff_pos = mid.lerp(end, 0.82);
     let cuff_alpha = 0.65 + telemetry.slot_envelopes[1].clamp(0.0, 1.0) * 0.35;
     let cuff = Ellipse::new(cuff_pos, (4.8 * rig_scale, 3.2 * rig_scale), 0.0);
     base.stroke(
         &Stroke::new(1.8 * rig_scale),
         Affine::IDENTITY,
-        palette::NEON_CYAN_OSC,
+        pal.accent,
         None,
         &cuff,
     );
     emissive.stroke(
         &Stroke::new(2.2 * rig_scale),
         Affine::IDENTITY,
-        palette::with_alpha(palette::NEON_CYAN_OSC, cuff_alpha),
+        palette::with_alpha(pal.accent, cuff_alpha),
         None,
         &cuff,
     );
 
-    // Hand
     let hand = Ellipse::new(end, (4.2 * rig_scale, 4.2 * rig_scale), 0.0);
     base.fill(
         Fill::NonZero,
@@ -1467,7 +2255,9 @@ fn stroke_verlet_ribbon(
     ink_col: Color,
 ) {
     scene.stroke(
-        &Stroke::new(width + 2.6).with_caps(Cap::Round).with_join(Join::Round),
+        &Stroke::new(width + 2.6)
+            .with_caps(Cap::Round)
+            .with_join(Join::Round),
         xform,
         ink_col,
         None,
@@ -1479,6 +2269,145 @@ fn stroke_verlet_ribbon(
         fill_col,
         None,
         path,
+    );
+}
+
+fn draw_obstacle(
+    base: &mut vello::Scene,
+    obs: &ArenaObstacle,
+    viewport: Vec2,
+    iso: Isometric2To1,
+    svg: &SvgLibrary,
+) {
+    let ground = iso.project_ground(obs.pos, viewport);
+    let scale = iso.effective_scale();
+    let zoom = iso.zoom as f64;
+    let obs_scale = ((obs.radius as f64 * scale as f64) / 24.0).clamp(0.75 * zoom, 1.8 * zoom);
+    let xform = Affine::translate((ground.x, ground.y - 10.0 * obs_scale)) * Affine::scale(obs_scale);
+    base.append(&svg.prop_cover_pillar.scene, Some(xform));
+
+    // Kind-specific subtle trim stripe
+    let trim_col = match obs.kind {
+        ObstacleKind::ConcretePillar => return,
+        ObstacleKind::SpaetiBollard => palette::NEON_CYAN_OSC,
+        ObstacleKind::UBahnBeam => Color::from_rgba8(224, 184, 48, 255),
+    };
+    let stripe = Line::new(
+        (ground.x - 20.0 * obs_scale, ground.y - 34.0 * obs_scale),
+        (ground.x, ground.y - 24.0 * obs_scale),
+    );
+    base.stroke(
+        &Stroke::new(3.2 * obs_scale),
+        Affine::IDENTITY,
+        trim_col,
+        None,
+        &stripe,
+    );
+}
+
+fn draw_voltage_pylon(
+    base: &mut vello::Scene,
+    emissive: &mut vello::Scene,
+    pylon: &VoltagePylon,
+    tick: u64,
+    viewport: Vec2,
+    iso: Isometric2To1,
+    svg: &SvgLibrary,
+) {
+    let ground = iso.project_ground(pylon.pos, viewport);
+    let zoom = iso.zoom as f64;
+    let pylon_s = 1.05 * zoom;
+    let xform = Affine::translate((ground.x, ground.y - 12.0 * pylon_s)) * Affine::scale(pylon_s);
+    base.append(&svg.prop_voltage_pylon.scene, Some(xform));
+
+    let ready = pylon.cooldown_ticks == 0;
+    let charge_frac = if ready {
+        pylon.charge.clamp(0.0, 1.0).max(0.15)
+    } else {
+        (1.0 - (pylon.cooldown_ticks as f32 / 360.0)).clamp(0.05, 0.95)
+    };
+    let gauge_col = if ready && pylon.charge >= 0.95 {
+        palette::NEON_CYAN_OSC
+    } else if ready {
+        palette::SODIUM_AMBER
+    } else {
+        Color::from_rgba8(120, 132, 160, 255)
+    };
+
+    // Circular isometric charge gauge around pylon base
+    let base_ring = Ellipse::new(ground, (34.0 * zoom, 17.0 * zoom), 0.0);
+    base.stroke(
+        &Stroke::new(2.0 * zoom),
+        Affine::IDENTITY,
+        palette::with_alpha(palette::INK_PRIMARY, 0.75),
+        None,
+        &base_ring,
+    );
+    let gauge_arc = build_iso_arc(
+        ground,
+        34.0 * zoom,
+        17.0 * zoom,
+        -std::f64::consts::FRAC_PI_2,
+        charge_frac as f64 * std::f64::consts::TAU,
+    );
+    base.stroke(
+        &Stroke::new(3.2 * zoom).with_caps(Cap::Round),
+        Affine::IDENTITY,
+        gauge_col,
+        None,
+        &gauge_arc,
+    );
+    emissive.stroke(
+        &Stroke::new(3.5 * zoom).with_caps(Cap::Round),
+        Affine::IDENTITY,
+        palette::with_alpha(gauge_col, 0.8),
+        None,
+        &gauge_arc,
+    );
+
+    // Bright cyan orb & crackling arc when ready
+    if ready {
+        let orb_pt = Point::new(ground.x, ground.y - 92.0 * pylon_s);
+        let pulse = 1.0 + 0.22 * ((tick as f32 / 120.0) * 8.0).sin().abs() as f64;
+        let orb = Ellipse::new(orb_pt, (7.5 * pylon_s * pulse, 7.5 * pylon_s * pulse), 0.0);
+        base.fill(Fill::NonZero, Affine::IDENTITY, palette::WHITE, None, &orb);
+        emissive.fill(
+            Fill::NonZero,
+            Affine::IDENTITY,
+            palette::NEON_CYAN_OSC,
+            None,
+            &Ellipse::new(orb_pt, (11.5 * pylon_s * pulse, 11.5 * pylon_s * pulse), 0.0),
+        );
+    }
+}
+
+fn draw_supply_crate(
+    base: &mut vello::Scene,
+    emissive: &mut vello::Scene,
+    crate_item: &SupplyCrate,
+    viewport: Vec2,
+    iso: Isometric2To1,
+    svg: &SvgLibrary,
+) {
+    let ground = iso.project_ground(crate_item.pos, viewport);
+    let zoom = iso.zoom as f64;
+    let s = 1.0 * zoom;
+    let xform = Affine::translate((ground.x, ground.y - 8.0 * s)) * Affine::scale(s);
+    base.append(&svg.prop_supply_crate.scene, Some(xform));
+
+    let led_col = match crate_item.drop {
+        SupplyDropKind::SignalShards(_) => palette::SODIUM_AMBER,
+        SupplyDropKind::BatteryHp(_) => palette::BATTERY_GREEN,
+        SupplyDropKind::CryoHeatVent => palette::CRYO_ICE,
+    };
+    let led = Ellipse::new((ground.x, ground.y - 16.0 * s), (4.5 * s, 2.5 * s), 0.0);
+    base.fill(Fill::NonZero, Affine::IDENTITY, led_col, None, &led);
+    emissive.fill(
+        Fill::NonZero,
+        Affine::IDENTITY,
+        palette::with_alpha(led_col, 0.85),
+        None,
+        &led,
     );
 }
 
@@ -1513,7 +2442,11 @@ fn draw_enemy(
 
     match enemy.kind {
         EnemyKind::SoundcheckDummy => {
-            // Circular hologram pedestal + cyan wireframe torso
+            let mode = snapshot.soundcheck_mode;
+            let ped_col = match mode {
+                SoundcheckMode::NoiseGate if !enemy.gate_breached => palette::SODIUM_AMBER,
+                _ => palette::NEON_CYAN_OSC,
+            };
             let ped = Ellipse::new(ground, (26.0 * zoom, 13.0 * zoom), 0.0);
             base.fill(
                 Fill::NonZero,
@@ -1522,20 +2455,8 @@ fn draw_enemy(
                 None,
                 &ped,
             );
-            base.stroke(
-                &Stroke::new(2.2 * zoom),
-                Affine::IDENTITY,
-                palette::NEON_CYAN_OSC,
-                None,
-                &ped,
-            );
-            emissive.stroke(
-                &Stroke::new(2.6 * zoom),
-                Affine::IDENTITY,
-                palette::NEON_CYAN_OSC,
-                None,
-                &ped,
-            );
+            base.stroke(&Stroke::new(2.2 * zoom), Affine::IDENTITY, ped_col, None, &ped);
+            emissive.stroke(&Stroke::new(2.6 * zoom), Affine::IDENTITY, ped_col, None, &ped);
 
             let holo_col = if enemy.hit_flash {
                 palette::ACID_MAGENTA
@@ -1568,9 +2489,129 @@ fn draw_enemy(
                 scene.stroke(&Stroke::new(2.0), xform, holo_col, None, &head);
                 scene.stroke(&Stroke::new(1.5), xform, holo_col, None, &spine);
             }
+
+            // Mode-specific visual attachments
+            match mode {
+                SoundcheckMode::Standard => {}
+                SoundcheckMode::Shielded => {
+                    if enemy.shield > 0.0 || enemy.max_shield > 0.0 {
+                        let barrier = Rect::new(
+                            pos.x - 28.0 * zoom,
+                            pos.y - 96.0 * zoom,
+                            pos.x + 28.0 * zoom,
+                            pos.y - 16.0 * zoom,
+                        );
+                        base.fill(
+                            Fill::NonZero,
+                            Affine::IDENTITY,
+                            palette::with_alpha(palette::NEON_CYAN_OSC, 0.14),
+                            None,
+                            &barrier,
+                        );
+                        base.stroke(
+                            &Stroke::new(2.4 * zoom),
+                            Affine::IDENTITY,
+                            palette::NEON_CYAN_OSC,
+                            None,
+                            &barrier,
+                        );
+                        emissive.stroke(
+                            &Stroke::new(3.0 * zoom),
+                            Affine::IDENTITY,
+                            palette::with_alpha(palette::NEON_CYAN_OSC, 0.72),
+                            None,
+                            &barrier,
+                        );
+                    }
+                }
+                SoundcheckMode::NoiseGate => {
+                    let shutter_col = if enemy.gate_breached {
+                        palette::NEON_CYAN_OSC
+                    } else {
+                        palette::SODIUM_AMBER
+                    };
+                    let shutter = Ellipse::new(
+                        (pos.x, pos.y - 50.0 * zoom),
+                        (34.0 * zoom, 18.0 * zoom),
+                        0.0,
+                    );
+                    base.stroke(
+                        &Stroke::new(3.2 * zoom),
+                        Affine::IDENTITY,
+                        shutter_col,
+                        None,
+                        &shutter,
+                    );
+                    emissive.stroke(
+                        &Stroke::new(3.6 * zoom),
+                        Affine::IDENTITY,
+                        palette::with_alpha(shutter_col, 0.8),
+                        None,
+                        &shutter,
+                    );
+                }
+                SoundcheckMode::HiPass => {
+                    // Rotating cyan high-pass deflector diamond & chevron ring
+                    let ring_c = Point::new(pos.x, pos.y - 52.0 * zoom);
+                    let rot = (snapshot.tick as f64 / 120.0) * 1.9;
+                    let rx = 36.0 * zoom;
+                    let ry = 19.0 * zoom;
+                    let mut diamond = BezPath::new();
+                    for i in 0..4 {
+                        let ang = rot + (i as f64) * std::f64::consts::FRAC_PI_2;
+                        let pt = Point::new(ring_c.x + ang.cos() * rx, ring_c.y + ang.sin() * ry);
+                        if i == 0 {
+                            diamond.move_to(pt);
+                        } else {
+                            diamond.line_to(pt);
+                        }
+                    }
+                    diamond.close_path();
+                    base.stroke(
+                        &Stroke::new(2.6 * zoom).with_join(Join::Miter),
+                        Affine::IDENTITY,
+                        palette::NEON_CYAN_OSC,
+                        None,
+                        &diamond,
+                    );
+                    emissive.stroke(
+                        &Stroke::new(3.2 * zoom).with_join(Join::Miter),
+                        Affine::IDENTITY,
+                        palette::with_alpha(palette::NEON_CYAN_OSC, 0.85),
+                        None,
+                        &diamond,
+                    );
+                    // Orbiting chevron fin ticks
+                    for i in 0..4 {
+                        let a = rot + (i as f64) * std::f64::consts::FRAC_PI_2 + std::f64::consts::FRAC_PI_4;
+                        let p_in = Point::new(
+                            ring_c.x + a.cos() * rx * 0.72,
+                            ring_c.y + a.sin() * ry * 0.72,
+                        );
+                        let p_out = Point::new(
+                            ring_c.x + a.cos() * rx * 1.15,
+                            ring_c.y + a.sin() * ry * 1.15,
+                        );
+                        let tick_line = Line::new(p_in, p_out);
+                        base.stroke(
+                            &Stroke::new(2.4 * zoom).with_caps(Cap::Round),
+                            Affine::IDENTITY,
+                            palette::WHITE,
+                            None,
+                            &tick_line,
+                        );
+                        emissive.stroke(
+                            &Stroke::new(2.8 * zoom).with_caps(Cap::Round),
+                            Affine::IDENTITY,
+                            palette::NEON_CYAN_OSC,
+                            None,
+                            &tick_line,
+                        );
+                    }
+                }
+            }
         }
         EnemyKind::GroundHum => {
-            // Concentric amber sine rings on the ground
             let ring_r = (34.0 + rig_pose.ring_pulse as f64 * 12.0) * zoom;
             let sine_ring = construct_iso_ring(
                 ground,
@@ -1663,15 +2704,26 @@ fn draw_enemy(
                     slice,
                 );
             }
-            // Flickering cyan eye slits
             let eye_y = pos.y - 62.0 * zoom;
             for dx in [-6.0, 6.0] {
                 let eye = Line::new(
                     (pos.x + (dx - 3.5) * zoom, eye_y),
                     (pos.x + (dx + 3.5) * zoom, eye_y),
                 );
-                base.stroke(&Stroke::new(2.2 * zoom), Affine::IDENTITY, palette::NEON_CYAN_OSC, None, &eye);
-                emissive.stroke(&Stroke::new(2.5 * zoom), Affine::IDENTITY, palette::NEON_CYAN_OSC, None, &eye);
+                base.stroke(
+                    &Stroke::new(2.2 * zoom),
+                    Affine::IDENTITY,
+                    palette::NEON_CYAN_OSC,
+                    None,
+                    &eye,
+                );
+                emissive.stroke(
+                    &Stroke::new(2.5 * zoom),
+                    Affine::IDENTITY,
+                    palette::NEON_CYAN_OSC,
+                    None,
+                    &eye,
+                );
             }
         }
         EnemyKind::NoiseGateTurret => {
@@ -1683,8 +2735,8 @@ fn draw_enemy(
             let xform = Affine::translate((pos.x, pos.y - 22.0 * zoom))
                 * Affine::rotate(rig_pose.tilt_rad as f64)
                 * Affine::scale_non_uniform(
-                    rig_pose.squash_scale.x as f64 * zoom * 1.0,
-                    rig_pose.squash_scale.y as f64 * zoom * 1.0,
+                    rig_pose.squash_scale.x as f64 * zoom,
+                    rig_pose.squash_scale.y as f64 * zoom,
                 );
             base.append(&asset.scene, Some(xform));
 
@@ -1711,9 +2763,9 @@ fn draw_enemy(
                 );
             base.append(&svg.sub_golem.scene, Some(xform));
 
-            // Dual chest subwoofer beat rings
             for dx in [-18.0, 22.0] {
-                let sub_pt = Point::new(pos.x + dx * 1.12 * zoom, pos.y - (24.0 + 38.0 * 1.12) * zoom);
+                let sub_pt =
+                    Point::new(pos.x + dx * 1.12 * zoom, pos.y - (24.0 + 38.0 * 1.12) * zoom);
                 let sub_ring = Ellipse::new(
                     sub_pt,
                     (7.0 * (1.0 + rig_pose.ring_pulse as f64 * 0.3) * zoom, 9.0 * zoom),
@@ -1728,7 +2780,6 @@ fn draw_enemy(
                 );
             }
 
-            // Translucent cyan square-wave barrier shield when shield > 0
             if enemy.shield > 0.0 {
                 let shield_r = 58.0 * zoom;
                 let shield = Ellipse::new(
@@ -1759,6 +2810,179 @@ fn draw_enemy(
                 );
             }
         }
+        EnemyKind::HiPassDrone => {
+            let drone_center = Point::new(pos.x, pos.y - 44.0 * zoom);
+            let xform = Affine::translate((drone_center.x, drone_center.y))
+                * Affine::rotate(rig_pose.tilt_rad as f64)
+                * Affine::scale_non_uniform(
+                    rig_pose.squash_scale.x as f64 * zoom * 0.92,
+                    rig_pose.squash_scale.y as f64 * zoom * 0.92,
+                );
+            base.append(&svg.hi_pass_drone.scene, Some(xform));
+
+            let core = Ellipse::new(
+                (drone_center.x, drone_center.y - 3.0 * zoom),
+                (9.0 * zoom, 5.0 * zoom),
+                0.0,
+            );
+            emissive.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                palette::with_alpha(
+                    palette::NEON_CYAN_OSC,
+                    0.55 + rig_pose.telegraph_charge * 0.45,
+                ),
+                None,
+                &core,
+            );
+            if enemy.telegraph_ratio > 0.1 {
+                let lock_ring = Ellipse::new(ground, (26.0 * zoom, 13.0 * zoom), 0.0);
+                emissive.stroke(
+                    &Stroke::new(2.2 * zoom),
+                    Affine::IDENTITY,
+                    palette::with_alpha(palette::ACID_MAGENTA, enemy.telegraph_ratio),
+                    None,
+                    &lock_ring,
+                );
+            }
+        }
+        EnemyKind::FeedbackSwarmer => {
+            let swarmer_s = 0.85 * zoom;
+            let xform = Affine::translate((pos.x, pos.y - 16.0 * zoom))
+                * Affine::rotate(rig_pose.tilt_rad as f64)
+                * Affine::scale_non_uniform(
+                    rig_pose.squash_scale.x as f64 * swarmer_s,
+                    rig_pose.squash_scale.y as f64 * swarmer_s,
+                );
+            base.append(&svg.feedback_swarmer.scene, Some(xform));
+
+            let eye_glow = Ellipse::new(
+                (pos.x + 8.0 * swarmer_s, pos.y - 8.0 * swarmer_s),
+                (7.0 * swarmer_s, 4.5 * swarmer_s),
+                0.0,
+            );
+            emissive.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                palette::with_alpha(
+                    palette::ACID_MAGENTA,
+                    0.5 + rig_pose.telegraph_charge * 0.45,
+                ),
+                None,
+                &eye_glow,
+            );
+        }
+        EnemyKind::PhaseLinker => {
+            let linker_s = 0.96 * zoom;
+            let xform = Affine::translate((pos.x, pos.y - 22.0 * zoom))
+                * Affine::rotate(rig_pose.tilt_rad as f64)
+                * Affine::scale_non_uniform(
+                    rig_pose.squash_scale.x as f64 * linker_s,
+                    rig_pose.squash_scale.y as f64 * linker_s,
+                );
+            base.append(&svg.phase_linker.scene, Some(xform));
+
+            // Floating harmonic prism core glow
+            let prism_y = pos.y - 22.0 * zoom - 88.0 * linker_s + rig_pose.prism_bob as f64 * zoom;
+            let prism = Ellipse::new((pos.x, prism_y), (11.0 * linker_s, 18.0 * linker_s), 0.0);
+            emissive.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                palette::with_alpha(palette::NEON_CYAN_OSC, 0.45 + rig_pose.shield_pulse * 0.45),
+                None,
+                &prism,
+            );
+            let ground_ring = Ellipse::new(
+                ground,
+                (
+                    (36.0 + rig_pose.shield_pulse as f64 * 8.0) * zoom,
+                    (18.0 + rig_pose.shield_pulse as f64 * 4.0) * zoom,
+                ),
+                0.0,
+            );
+            emissive.stroke(
+                &Stroke::new(2.2 * zoom),
+                Affine::IDENTITY,
+                palette::with_alpha(palette::PHASE_VIOLET, 0.65),
+                None,
+                &ground_ring,
+            );
+        }
+        EnemyKind::RadiatorWardenMidBoss => {
+            let warden_s = 1.32 * zoom;
+            let xform = Affine::translate((pos.x, pos.y - 34.0 * zoom))
+                * Affine::rotate(rig_pose.tilt_rad as f64)
+                * Affine::scale_non_uniform(
+                    rig_pose.squash_scale.x as f64 * warden_s,
+                    rig_pose.squash_scale.y as f64 * warden_s,
+                );
+            base.append(&svg.radiator_warden.scene, Some(xform));
+
+            // Glowing sodium-amber / Phase-2 magenta furnace core
+            let furnace_pt = Point::new(pos.x + 26.0 * warden_s, pos.y - 34.0 * zoom - 38.0 * warden_s);
+            let core_col = if enemy.boss_phase >= 2 {
+                palette::ACID_MAGENTA
+            } else {
+                palette::SODIUM_AMBER
+            };
+            emissive.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                palette::with_alpha(core_col, 0.72),
+                None,
+                &Ellipse::new(furnace_pt, (16.0 * warden_s, 18.0 * warden_s), 0.0),
+            );
+
+            // Phase 2 glowing amber/magenta steam jets from pipe-organ exhaust stacks!
+            if enemy.boss_phase >= 2 {
+                let stack_xs = [-33.0, -16.0, 13.5, 29.0];
+                for (i, sx) in stack_xs.iter().enumerate() {
+                    let phase_t = (snapshot.tick as f32 / 120.0) * 7.5 + i as f32 * 1.1;
+                    let jet_h = (28.0 + phase_t.sin().abs() as f64 * 24.0) * warden_s;
+                    let base_p = Point::new(
+                        pos.x + sx * warden_s,
+                        pos.y - 34.0 * zoom - 138.0 * warden_s,
+                    );
+                    let top_p = Point::new(
+                        base_p.x + (phase_t.cos() as f64) * 6.0 * warden_s,
+                        base_p.y - jet_h,
+                    );
+                    let jet_col = if i % 2 == 0 {
+                        palette::SODIUM_AMBER
+                    } else {
+                        palette::ACID_MAGENTA
+                    };
+                    let jet_stroke = Stroke::new(7.5 * warden_s).with_caps(Cap::Round);
+                    base.stroke(
+                        &jet_stroke,
+                        Affine::IDENTITY,
+                        palette::with_alpha(jet_col, 0.65),
+                        None,
+                        &Line::new(base_p, top_p),
+                    );
+                    emissive.stroke(
+                        &Stroke::new(9.5 * warden_s).with_caps(Cap::Round),
+                        Affine::IDENTITY,
+                        palette::with_alpha(jet_col, 0.8),
+                        None,
+                        &Line::new(base_p, top_p),
+                    );
+                }
+            }
+
+            if enemy.telegraph_ratio > 0.05 {
+                let warn_r = (82.0 + enemy.telegraph_ratio as f64 * 36.0) * zoom;
+                let warn_ring =
+                    construct_iso_ring(ground, warn_r, warn_r * 0.5, &telemetry.waveform, 0.06);
+                emissive.stroke(
+                    &Stroke::new(3.0 * zoom),
+                    Affine::IDENTITY,
+                    palette::with_alpha(core_col, enemy.telegraph_ratio),
+                    None,
+                    &warn_ring,
+                );
+            }
+        }
         EnemyKind::EvictionTransformerBoss => {
             let boss_s = 1.45 * zoom;
             let xform = Affine::translate((pos.x, pos.y - 36.0 * zoom))
@@ -1769,7 +2993,6 @@ fn draw_enemy(
                 );
             base.append(&svg.eviction_transformer.scene, Some(xform));
 
-            // Glowing central cyan subwoofer core
             let core_pt = Point::new(pos.x + 28.0 * boss_s, pos.y - 36.0 * zoom - 39.0 * boss_s);
             emissive.fill(
                 Fill::NonZero,
@@ -1779,7 +3002,6 @@ fn draw_enemy(
                 &Ellipse::new(core_pt, (11.0 * boss_s, 14.0 * boss_s), 0.0),
             );
 
-            // Phase 2 overload shield dome
             if enemy.boss_phase >= 2 || enemy.shield > 0.0 {
                 let shield_col = if enemy.boss_phase >= 3 {
                     palette::ACID_MAGENTA
@@ -1807,14 +3029,17 @@ fn draw_enemy(
                 );
             }
 
-            // Phase 3 crackling arc discharges across the 3 ceramic insulator spires
             let spire_tops = [
                 Point::new(pos.x - 24.0 * boss_s, pos.y - 36.0 * zoom - 134.0 * boss_s),
                 Point::new(pos.x + 4.0 * boss_s, pos.y - 36.0 * zoom - 146.0 * boss_s),
                 Point::new(pos.x + 30.0 * boss_s, pos.y - 36.0 * zoom - 134.0 * boss_s),
             ];
             let arc_samples = &telemetry.waveform[0..24];
-            let amp = if enemy.boss_phase >= 3 { 18.0 * zoom } else { 8.0 * zoom };
+            let amp = if enemy.boss_phase >= 3 {
+                18.0 * zoom
+            } else {
+                8.0 * zoom
+            };
             let arc_a = construct_waveform_slash(spire_tops[0], spire_tops[1], arc_samples, amp);
             let arc_b = construct_waveform_slash(spire_tops[1], spire_tops[2], arc_samples, amp);
             let arc_col = if enemy.boss_phase >= 3 {
@@ -1827,10 +3052,10 @@ fn draw_enemy(
                 emissive.stroke(&Stroke::new(3.2 * zoom), Affine::IDENTITY, arc_col, None, arc);
             }
 
-            // Phrygian warning floor ring when telegraphing
             if enemy.telegraph_ratio > 0.05 {
                 let warn_r = (95.0 + enemy.telegraph_ratio as f64 * 45.0) * zoom;
-                let warn_ring = construct_iso_ring(ground, warn_r, warn_r * 0.5, &telemetry.waveform, 0.06);
+                let warn_ring =
+                    construct_iso_ring(ground, warn_r, warn_r * 0.5, &telemetry.waveform, 0.06);
                 emissive.stroke(
                     &Stroke::new(3.0 * zoom),
                     Affine::IDENTITY,
@@ -1840,15 +3065,77 @@ fn draw_enemy(
                 );
             }
         }
+        EnemyKind::CapacitorTower => {
+            let cap_s = 1.08 * zoom;
+            let xform = Affine::translate((pos.x, pos.y - 18.0 * zoom))
+                * Affine::scale_non_uniform(
+                    rig_pose.squash_scale.x as f64 * cap_s,
+                    rig_pose.squash_scale.y as f64 * cap_s,
+                );
+            base.append(&svg.capacitor_tower.scene, Some(xform));
+
+            for cy in [-28.0_f64, -48.0] {
+                let ring = Ellipse::new(
+                    (pos.x, pos.y - 18.0 * zoom + cy * cap_s),
+                    (20.0 * cap_s, 8.5 * cap_s),
+                    0.0,
+                );
+                emissive.stroke(
+                    &Stroke::new(2.6 * zoom),
+                    Affine::IDENTITY,
+                    palette::with_alpha(palette::NEON_CYAN_OSC, 0.55 + rig_pose.ring_pulse * 0.4),
+                    None,
+                    &ring,
+                );
+            }
+            let finial = Point::new(pos.x, pos.y - 18.0 * zoom - 104.0 * cap_s);
+            emissive.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                palette::SODIUM_AMBER,
+                None,
+                &Ellipse::new(finial, (6.5 * cap_s, 6.5 * cap_s), 0.0),
+            );
+        }
+    }
+
+    // Harmonic tether shield aura for PhaseLinker-protected allies
+    if enemy.tethered_shielded {
+        let aura = Ellipse::new(
+            (pos.x, pos.y - 36.0 * zoom),
+            (46.0 * zoom, 38.0 * zoom),
+            0.0,
+        );
+        base.stroke(
+            &Stroke::new(2.0 * zoom),
+            Affine::IDENTITY,
+            palette::with_alpha(palette::PHASE_VIOLET, 0.78),
+            None,
+            &aura,
+        );
+        emissive.stroke(
+            &Stroke::new(2.6 * zoom),
+            Affine::IDENTITY,
+            palette::with_alpha(palette::NEON_CYAN_OSC, 0.55),
+            None,
+            &aura,
+        );
     }
 
     // Crisp vector HP / Shield / Gate bar above damaged or shielded enemies
-    if enemy.kind != EnemyKind::EvictionTransformerBoss
-        && (enemy.hp < enemy.max_hp || enemy.shield > 0.0 || enemy.staggered || enemy.telegraph_ratio > 0.05)
+    if !matches!(
+        enemy.kind,
+        EnemyKind::EvictionTransformerBoss | EnemyKind::RadiatorWardenMidBoss
+    ) && (enemy.hp < enemy.max_hp
+        || enemy.shield > 0.0
+        || enemy.staggered
+        || enemy.telegraph_ratio > 0.05)
     {
         let bar_y = match enemy.kind {
             EnemyKind::SubGolemBouncer => pos.y - 140.0 * zoom,
-            EnemyKind::SoundcheckDummy => pos.y - 118.0 * zoom,
+            EnemyKind::SoundcheckDummy | EnemyKind::PhaseLinker | EnemyKind::CapacitorTower => {
+                pos.y - 118.0 * zoom
+            }
             _ => pos.y - 98.0 * zoom,
         };
         draw_enemy_status_bar(base, enemy, Point::new(pos.x, bar_y), zoom);
@@ -1864,8 +3151,20 @@ fn draw_enemy_status_bar(
     let bw = 54.0 * zoom;
     let bh = 6.0 * zoom;
     let x0 = center_top.x - bw * 0.5;
-    let bg = RoundedRect::new(x0 - 1.5 * zoom, center_top.y - 1.5 * zoom, x0 + bw + 1.5 * zoom, center_top.y + bh + 1.5 * zoom, 2.0 * zoom);
-    base.fill(Fill::NonZero, Affine::IDENTITY, palette::INK_PRIMARY, None, &bg);
+    let bg = RoundedRect::new(
+        x0 - 1.5 * zoom,
+        center_top.y - 1.5 * zoom,
+        x0 + bw + 1.5 * zoom,
+        center_top.y + bh + 1.5 * zoom,
+        2.0 * zoom,
+    );
+    base.fill(
+        Fill::NonZero,
+        Affine::IDENTITY,
+        palette::INK_PRIMARY,
+        None,
+        &bg,
+    );
 
     let hp_frac = (enemy.hp / enemy.max_hp.max(1.0)).clamp(0.0, 1.0) as f64;
     if hp_frac > 0.0 {
@@ -1880,13 +3179,35 @@ fn draw_enemy_status_bar(
 
     if enemy.max_shield > 0.0 && enemy.shield > 0.0 {
         let sh_frac = (enemy.shield / enemy.max_shield).clamp(0.0, 1.0) as f64;
-        let sh_rect = Rect::new(x0, center_top.y - 5.0 * zoom, x0 + bw * sh_frac, center_top.y - 1.5 * zoom);
-        base.fill(Fill::NonZero, Affine::IDENTITY, palette::NEON_CYAN_OSC, None, &sh_rect);
+        let sh_rect = Rect::new(
+            x0,
+            center_top.y - 5.0 * zoom,
+            x0 + bw * sh_frac,
+            center_top.y - 1.5 * zoom,
+        );
+        base.fill(
+            Fill::NonZero,
+            Affine::IDENTITY,
+            palette::NEON_CYAN_OSC,
+            None,
+            &sh_rect,
+        );
     }
 
     if enemy.kind == EnemyKind::NoiseGateTurret && !enemy.gate_breached {
-        let gate_rect = Rect::new(x0, center_top.y + bh + 2.0 * zoom, x0 + bw, center_top.y + bh + 5.0 * zoom);
-        base.fill(Fill::NonZero, Affine::IDENTITY, palette::SODIUM_AMBER, None, &gate_rect);
+        let gate_rect = Rect::new(
+            x0,
+            center_top.y + bh + 2.0 * zoom,
+            x0 + bw,
+            center_top.y + bh + 5.0 * zoom,
+        );
+        base.fill(
+            Fill::NonZero,
+            Affine::IDENTITY,
+            palette::SODIUM_AMBER,
+            None,
+            &gate_rect,
+        );
     }
 }
 
@@ -1903,9 +3224,27 @@ fn draw_boss_phase_bar(
     let x0 = (w - bw) * 0.5;
     let y0 = 34.0 * scale;
 
-    let frame = RoundedRect::new(x0 - 4.0 * scale, y0 - 4.0 * scale, x0 + bw + 4.0 * scale, y0 + bh + 4.0 * scale, 4.0 * scale);
-    base.fill(Fill::NonZero, Affine::IDENTITY, palette::INK_PRIMARY, None, &frame);
-    base.stroke(&Stroke::new(2.0 * scale), Affine::IDENTITY, palette::SODIUM_AMBER, None, &frame);
+    let frame = RoundedRect::new(
+        x0 - 4.0 * scale,
+        y0 - 4.0 * scale,
+        x0 + bw + 4.0 * scale,
+        y0 + bh + 4.0 * scale,
+        4.0 * scale,
+    );
+    base.fill(
+        Fill::NonZero,
+        Affine::IDENTITY,
+        palette::INK_PRIMARY,
+        None,
+        &frame,
+    );
+    base.stroke(
+        &Stroke::new(2.0 * scale),
+        Affine::IDENTITY,
+        palette::SODIUM_AMBER,
+        None,
+        &frame,
+    );
 
     let hp_frac = (boss.hp / boss.max_hp.max(1.0)).clamp(0.0, 1.0) as f64;
     let bar_col = match boss.boss_phase {
@@ -1924,7 +3263,98 @@ fn draw_boss_phase_bar(
     );
 }
 
-fn draw_cartridge_pickup(
+fn draw_phase_tethers(
+    base: &mut vello::Scene,
+    emissive: &mut vello::Scene,
+    tethers: &[PhaseTetherSnapshot],
+    telemetry: &AudioTelemetry,
+    viewport: Vec2,
+    iso: Isometric2To1,
+) {
+    if tethers.is_empty() {
+        return;
+    }
+    let z = iso.zoom as f64;
+    let samples = &telemetry.waveform[16..44];
+    for tether in tethers {
+        let a = iso.project_point(Vec3::new(tether.from.x, tether.from.y, 1.65), viewport);
+        let b = iso.project_point(Vec3::new(tether.to.x, tether.to.y, 0.95), viewport);
+        let beam = construct_waveform_slash(a, b, samples, 8.5 * z);
+        base.stroke(
+            &Stroke::new(3.2 * z).with_caps(Cap::Round),
+            Affine::IDENTITY,
+            palette::PHASE_VIOLET,
+            None,
+            &beam,
+        );
+        base.stroke(
+            &Stroke::new(1.5 * z).with_caps(Cap::Round),
+            Affine::IDENTITY,
+            palette::NEON_CYAN_OSC,
+            None,
+            &beam,
+        );
+        emissive.stroke(
+            &Stroke::new(3.8 * z).with_caps(Cap::Round),
+            Affine::IDENTITY,
+            palette::with_alpha(palette::PHASE_VIOLET, 0.85),
+            None,
+            &beam,
+        );
+    }
+}
+
+fn draw_capacitor_boss_beams(
+    base: &mut vello::Scene,
+    emissive: &mut vello::Scene,
+    snapshot: &RenderSnapshot,
+    telemetry: &AudioTelemetry,
+    viewport: Vec2,
+    iso: Isometric2To1,
+) {
+    let Some(boss) = snapshot
+        .enemies
+        .iter()
+        .find(|e| e.kind == EnemyKind::EvictionTransformerBoss && e.hp > 0.0)
+    else {
+        return;
+    };
+    let z = iso.zoom as f64;
+    let boss_core = iso.project_point(Vec3::new(boss.pos.x, boss.pos.y, 1.55), viewport);
+    let samples = &telemetry.waveform[0..28];
+
+    for tower in snapshot
+        .enemies
+        .iter()
+        .filter(|e| e.kind == EnemyKind::CapacitorTower && e.hp > 0.0)
+    {
+        let tower_top = iso.project_point(Vec3::new(tower.pos.x, tower.pos.y, 2.05), viewport);
+        let beam = construct_waveform_slash(tower_top, boss_core, samples, 10.5 * z);
+        base.stroke(
+            &Stroke::new(3.4 * z).with_caps(Cap::Round),
+            Affine::IDENTITY,
+            palette::NEON_CYAN_OSC,
+            None,
+            &beam,
+        );
+        base.stroke(
+            &Stroke::new(1.4 * z).with_caps(Cap::Round),
+            Affine::IDENTITY,
+            palette::WHITE,
+            None,
+            &beam,
+        );
+        emissive.stroke(
+            &Stroke::new(4.2 * z).with_caps(Cap::Round),
+            Affine::IDENTITY,
+            palette::NEON_CYAN_OSC,
+            None,
+            &beam,
+        );
+    }
+}
+
+fn draw_pickup(
     base: &mut vello::Scene,
     emissive: &mut vello::Scene,
     pickup: &engine_core::world::PickupSnapshot,
@@ -1936,13 +3366,151 @@ fn draw_cartridge_pickup(
     let pt = iso.project_point(Vec3::new(pickup.pos.x, pickup.pos.y, bob), viewport);
     let z = iso.zoom as f64;
 
-    let cart = RoundedRect::new(pt.x - 14.0 * z, pt.y - 10.0 * z, pt.x + 14.0 * z, pt.y + 10.0 * z, 3.0 * z);
-    base.fill(Fill::NonZero, Affine::IDENTITY, palette::CONCRETE_BRUTAL, None, &cart);
-    base.stroke(&Stroke::new(2.2 * z), Affine::IDENTITY, palette::INK_PRIMARY, None, &cart);
+    match pickup.kind {
+        PickupKind::SignalShards(_) => {
+            let mut diamond = BezPath::new();
+            diamond.move_to(Point::new(pt.x, pt.y - 12.0 * z));
+            diamond.line_to(Point::new(pt.x + 9.0 * z, pt.y));
+            diamond.line_to(Point::new(pt.x, pt.y + 12.0 * z));
+            diamond.line_to(Point::new(pt.x - 9.0 * z, pt.y));
+            diamond.close_path();
+            base.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                palette::SODIUM_AMBER,
+                None,
+                &diamond,
+            );
+            base.stroke(
+                &Stroke::new(2.0 * z),
+                Affine::IDENTITY,
+                palette::INK_PRIMARY,
+                None,
+                &diamond,
+            );
+            emissive.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                palette::with_alpha(palette::SODIUM_AMBER, 0.78),
+                None,
+                &diamond,
+            );
+        }
+        PickupKind::BatteryHp(_) => {
+            let body = RoundedRect::new(
+                pt.x - 10.0 * z,
+                pt.y - 10.0 * z,
+                pt.x + 10.0 * z,
+                pt.y + 10.0 * z,
+                3.0 * z,
+            );
+            base.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                palette::CONCRETE_SHADOW,
+                None,
+                &body,
+            );
+            base.stroke(
+                &Stroke::new(2.2 * z),
+                Affine::IDENTITY,
+                palette::INK_PRIMARY,
+                None,
+                &body,
+            );
+            let h_bar = Line::new((pt.x - 5.5 * z, pt.y), (pt.x + 5.5 * z, pt.y));
+            let v_bar = Line::new((pt.x, pt.y - 5.5 * z), (pt.x, pt.y + 5.5 * z));
+            for seg in [&h_bar, &v_bar] {
+                base.stroke(
+                    &Stroke::new(3.0 * z).with_caps(Cap::Round),
+                    Affine::IDENTITY,
+                    palette::BATTERY_GREEN,
+                    None,
+                    seg,
+                );
+                emissive.stroke(
+                    &Stroke::new(3.4 * z).with_caps(Cap::Round),
+                    Affine::IDENTITY,
+                    palette::NEON_CYAN_OSC,
+                    None,
+                    seg,
+                );
+            }
+        }
+        PickupKind::CryoHeatVent => {
+            let mut hex = BezPath::new();
+            for i in 0..6 {
+                let ang = (i as f64 / 6.0) * std::f64::consts::TAU;
+                let p = Point::new(pt.x + ang.cos() * 10.5 * z, pt.y + ang.sin() * 10.5 * z);
+                if i == 0 {
+                    hex.move_to(p);
+                } else {
+                    hex.line_to(p);
+                }
+            }
+            hex.close_path();
+            base.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                palette::CRYO_ICE,
+                None,
+                &hex,
+            );
+            base.stroke(
+                &Stroke::new(2.0 * z),
+                Affine::IDENTITY,
+                palette::INK_PRIMARY,
+                None,
+                &hex,
+            );
+            emissive.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                palette::with_alpha(palette::NEON_CYAN_OSC, 0.72),
+                None,
+                &hex,
+            );
+        }
+        PickupKind::Cartridge(_) => {
+            let cart = RoundedRect::new(
+                pt.x - 14.0 * z,
+                pt.y - 10.0 * z,
+                pt.x + 14.0 * z,
+                pt.y + 10.0 * z,
+                3.0 * z,
+            );
+            base.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                palette::CONCRETE_BRUTAL,
+                None,
+                &cart,
+            );
+            base.stroke(
+                &Stroke::new(2.2 * z),
+                Affine::IDENTITY,
+                palette::INK_PRIMARY,
+                None,
+                &cart,
+            );
 
-    let led = Line::new((pt.x - 9.0 * z, pt.y), (pt.x + 9.0 * z, pt.y));
-    base.stroke(&Stroke::new(3.0 * z), Affine::IDENTITY, palette::SODIUM_AMBER, None, &led);
-    emissive.stroke(&Stroke::new(3.5 * z), Affine::IDENTITY, palette::SODIUM_AMBER, None, &led);
+            let led = Line::new((pt.x - 9.0 * z, pt.y), (pt.x + 9.0 * z, pt.y));
+            base.stroke(
+                &Stroke::new(3.0 * z),
+                Affine::IDENTITY,
+                palette::ACID_MAGENTA,
+                None,
+                &led,
+            );
+            emissive.stroke(
+                &Stroke::new(3.5 * z),
+                Affine::IDENTITY,
+                palette::ACID_MAGENTA,
+                None,
+                &led,
+            );
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1969,12 +3537,30 @@ fn draw_zone_portal(
     let rot_phase = (tick as f64 * 0.04) % std::f64::consts::TAU;
     let inner = Ellipse::new(center, (rx * 0.62, ry * 0.62), rot_phase * 0.05);
 
-    base.fill(Fill::NonZero, Affine::IDENTITY, palette::with_alpha(col, if open { 0.22 } else { 0.08 }), None, &outer);
+    base.fill(
+        Fill::NonZero,
+        Affine::IDENTITY,
+        palette::with_alpha(col, if open { 0.22 } else { 0.08 }),
+        None,
+        &outer,
+    );
     base.stroke(&Stroke::new(2.8 * z), Affine::IDENTITY, col, None, &outer);
-    base.stroke(&Stroke::new(1.8 * z), Affine::IDENTITY, palette::ACID_MAGENTA, None, &inner);
+    base.stroke(
+        &Stroke::new(1.8 * z),
+        Affine::IDENTITY,
+        palette::ACID_MAGENTA,
+        None,
+        &inner,
+    );
     if open {
         emissive.stroke(&Stroke::new(3.4 * z), Affine::IDENTITY, col, None, &outer);
-        emissive.stroke(&Stroke::new(2.2 * z), Affine::IDENTITY, palette::ACID_MAGENTA, None, &inner);
+        emissive.stroke(
+            &Stroke::new(2.2 * z),
+            Affine::IDENTITY,
+            palette::ACID_MAGENTA,
+            None,
+            &inner,
+        );
     }
 }
 
@@ -1990,8 +3576,20 @@ fn draw_workbench_marker(
     let z = iso.zoom as f64;
     let pulse = 0.55 + 0.35 * ((tick as f32 / 120.0) * 3.5).sin();
     let ring = Ellipse::new(c, (34.0 * z, 17.0 * z), 0.0);
-    base.stroke(&Stroke::new(2.0 * z), Affine::IDENTITY, palette::with_alpha(palette::NEON_CYAN_OSC, pulse), None, &ring);
-    emissive.stroke(&Stroke::new(2.4 * z), Affine::IDENTITY, palette::with_alpha(palette::NEON_CYAN_OSC, pulse), None, &ring);
+    base.stroke(
+        &Stroke::new(2.0 * z),
+        Affine::IDENTITY,
+        palette::with_alpha(palette::NEON_CYAN_OSC, pulse),
+        None,
+        &ring,
+    );
+    emissive.stroke(
+        &Stroke::new(2.4 * z),
+        Affine::IDENTITY,
+        palette::with_alpha(palette::NEON_CYAN_OSC, pulse),
+        None,
+        &ring,
+    );
 }
 
 fn draw_eviction_notice_marker(
@@ -2007,8 +3605,20 @@ fn draw_eviction_notice_marker(
     let pulse = 0.55 + 0.35 * ((tick as f32 / 120.0) * 4.0).sin();
     let ring = Ellipse::new(c, (26.0 * z, 13.0 * z), 0.0);
     let red = Color::from_rgba8(217, 59, 78, 255);
-    base.stroke(&Stroke::new(2.0 * z), Affine::IDENTITY, palette::with_alpha(red, pulse), None, &ring);
-    emissive.stroke(&Stroke::new(2.4 * z), Affine::IDENTITY, palette::with_alpha(red, pulse * 0.8), None, &ring);
+    base.stroke(
+        &Stroke::new(2.0 * z),
+        Affine::IDENTITY,
+        palette::with_alpha(red, pulse),
+        None,
+        &ring,
+    );
+    emissive.stroke(
+        &Stroke::new(2.4 * z),
+        Affine::IDENTITY,
+        palette::with_alpha(red, pulse * 0.8),
+        None,
+        &ring,
+    );
 }
 
 fn draw_slide_ribbon(
@@ -2026,9 +3636,27 @@ fn draw_slide_ribbon(
 
     let stroke_col = palette::with_alpha(palette::rgba(ribbon.stroke_rgba), ribbon.alpha * 0.85);
     let emit_col = palette::with_alpha(palette::rgba(ribbon.emissive_rgba), ribbon.alpha * 0.9);
-    base.fill(Fill::NonZero, Affine::IDENTITY, palette::with_alpha(stroke_col, 0.35), None, &path);
-    base.stroke(&Stroke::new(2.4 * z), Affine::IDENTITY, stroke_col, None, &path);
-    emissive.stroke(&Stroke::new(3.2 * z), Affine::IDENTITY, emit_col, None, &path);
+    base.fill(
+        Fill::NonZero,
+        Affine::IDENTITY,
+        palette::with_alpha(stroke_col, 0.35),
+        None,
+        &path,
+    );
+    base.stroke(
+        &Stroke::new(2.4 * z),
+        Affine::IDENTITY,
+        stroke_col,
+        None,
+        &path,
+    );
+    emissive.stroke(
+        &Stroke::new(3.2 * z),
+        Affine::IDENTITY,
+        emit_col,
+        None,
+        &path,
+    );
 }
 
 fn draw_waveform_attack(
@@ -2044,15 +3672,15 @@ fn draw_waveform_attack(
     let z = iso.zoom as f64;
     let fade = (1.0 - attack.age_norm * 0.55).clamp(0.2, 1.0);
 
-    // Blend live audio telemetry waveform with characteristic oscillator shape
     let mut blended = [0.0_f32; 48];
     for (i, out) in blended.iter_mut().enumerate() {
         let t = i as f32 / 47.0;
         let live = telemetry.waveform[(i * 2) % telemetry.waveform.len()];
         let shape = match attack.waveform {
             Waveform::Sine => (t * std::f32::consts::TAU * 3.0).sin(),
+            Waveform::TriangleSub => ((t * 3.0).fract() * 4.0 - 2.0).abs() - 1.0,
             Waveform::Sawtooth => ((t * 4.0).fract() * 2.0) - 1.0,
-            Waveform::Square { pulse_width } => {
+            Waveform::Square { pulse_width } | Waveform::PwmSquare { pulse_width } => {
                 if (t * 4.0).fract() < pulse_width {
                     1.0
                 } else {
@@ -2060,6 +3688,16 @@ fn draw_waveform_attack(
                 }
             }
             Waveform::Noise => ((i as f32 * 12.9898).sin() * 43758.547).fract() * 2.0 - 1.0,
+            Waveform::SuperSaw { spread_cents } => {
+                let s1 = ((t * 4.0).fract() * 2.0) - 1.0;
+                let s2 = ((t * (4.0 + spread_cents * 0.02)).fract() * 2.0) - 1.0;
+                s1 * 0.65 + s2 * 0.45
+            }
+            Waveform::HardSyncAcid { sync_ratio } => {
+                let carrier = (t * 3.0 * sync_ratio.max(1.0)).fract() * 2.0 - 1.0;
+                let env = 1.0 - (t * 3.0).fract() * 0.35;
+                carrier * env
+            }
         };
         *out = shape * 0.55 + live * 0.85;
     }
@@ -2074,7 +3712,9 @@ fn draw_waveform_attack(
     let emit_col = palette::with_alpha(palette::rgba(attack.emissive_rgba), fade);
 
     base.stroke(
-        &Stroke::new(stroke_w + 1.8 * z).with_caps(Cap::Round).with_join(Join::Round),
+        &Stroke::new(stroke_w + 1.8 * z)
+            .with_caps(Cap::Round)
+            .with_join(Join::Round),
         Affine::IDENTITY,
         col,
         None,
@@ -2088,7 +3728,9 @@ fn draw_waveform_attack(
         &slash,
     );
     emissive.stroke(
-        &Stroke::new(stroke_w + 2.4 * z).with_caps(Cap::Round).with_join(Join::Round),
+        &Stroke::new(stroke_w + 2.4 * z)
+            .with_caps(Cap::Round)
+            .with_join(Join::Round),
         Affine::IDENTITY,
         emit_col,
         None,
@@ -2112,9 +3754,10 @@ fn draw_enemy_hazard(
     } else {
         match hazard.kind {
             HazardKind::SineRing => palette::SODIUM_AMBER,
-            HazardKind::StaticBolt => palette::ACID_MAGENTA,
-            HazardKind::TransformerArc => palette::ACID_MAGENTA,
+            HazardKind::StaticBolt | HazardKind::TransformerArc => palette::ACID_MAGENTA,
             HazardKind::SubWave => palette::NEON_CYAN_OSC,
+            HazardKind::HiPassDart => Color::from_rgba8(0, 245, 212, 255),
+            HazardKind::SteamWave => palette::SODIUM_AMBER,
         }
     };
 
@@ -2124,8 +3767,41 @@ fn draw_enemy_hazard(
             let rx = hazard.radius as f64 * iso.effective_scale() as f64;
             let ry = rx * 0.5;
             let ring = construct_iso_ring(center, rx, ry, &telemetry.waveform, 0.08);
-            base.stroke(&Stroke::new(2.8 * z), Affine::IDENTITY, palette::with_alpha(col, fade), None, &ring);
-            emissive.stroke(&Stroke::new(3.2 * z), Affine::IDENTITY, palette::with_alpha(col, fade), None, &ring);
+            base.stroke(
+                &Stroke::new(2.8 * z),
+                Affine::IDENTITY,
+                palette::with_alpha(col, fade),
+                None,
+                &ring,
+            );
+            emissive.stroke(
+                &Stroke::new(3.2 * z),
+                Affine::IDENTITY,
+                palette::with_alpha(col, fade),
+                None,
+                &ring,
+            );
+        }
+        HazardKind::SteamWave => {
+            let center = iso.project_ground(hazard.pos, viewport);
+            let rx = hazard.radius as f64 * iso.effective_scale() as f64;
+            let ry = rx * 0.5;
+            let outer = construct_iso_ring(center, rx, ry, &telemetry.waveform, 0.11);
+            let inner = Ellipse::new(center, (rx * 0.78, ry * 0.78), 0.0);
+            base.stroke(
+                &Stroke::new(3.4 * z),
+                Affine::IDENTITY,
+                palette::with_alpha(col, fade),
+                None,
+                &outer,
+            );
+            emissive.stroke(
+                &Stroke::new(3.8 * z),
+                Affine::IDENTITY,
+                palette::with_alpha(palette::ACID_MAGENTA, fade * 0.75),
+                None,
+                &inner,
+            );
         }
         HazardKind::StaticBolt | HazardKind::TransformerArc => {
             let a = iso.project_point(Vec3::new(hazard.origin.x, hazard.origin.y, 0.9), viewport);
@@ -2136,8 +3812,54 @@ fn draw_enemy_hazard(
                 *out = s * 0.9;
             }
             let bolt = construct_waveform_slash(a, b, &jagged, 14.0 * z);
-            base.stroke(&Stroke::new(2.6 * z), Affine::IDENTITY, palette::with_alpha(col, fade), None, &bolt);
-            emissive.stroke(&Stroke::new(3.4 * z), Affine::IDENTITY, palette::with_alpha(col, fade), None, &bolt);
+            base.stroke(
+                &Stroke::new(2.6 * z),
+                Affine::IDENTITY,
+                palette::with_alpha(col, fade),
+                None,
+                &bolt,
+            );
+            emissive.stroke(
+                &Stroke::new(3.4 * z),
+                Affine::IDENTITY,
+                palette::with_alpha(col, fade),
+                None,
+                &bolt,
+            );
+        }
+        HazardKind::HiPassDart => {
+            let head = iso.project_point(Vec3::new(hazard.pos.x, hazard.pos.y, 0.85), viewport);
+            let delta = (hazard.pos - hazard.origin).normalize_or_zero();
+            let dir = if delta.length_squared() > 1e-4 {
+                delta
+            } else {
+                Vec2::X
+            };
+            let tail_world = hazard.pos - dir * 0.7;
+            let tail = iso.project_point(Vec3::new(tail_world.x, tail_world.y, 0.85), viewport);
+            let streak = Line::new(tail, head);
+            base.stroke(
+                &Stroke::new(3.2 * z).with_caps(Cap::Round),
+                Affine::IDENTITY,
+                palette::with_alpha(col, fade),
+                None,
+                &streak,
+            );
+            emissive.stroke(
+                &Stroke::new(4.0 * z).with_caps(Cap::Round),
+                Affine::IDENTITY,
+                palette::with_alpha(palette::ACID_MAGENTA, fade * 0.85),
+                None,
+                &streak,
+            );
+            let tip = Ellipse::new(head, (4.5 * z, 4.5 * z), 0.0);
+            base.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                palette::with_alpha(palette::WHITE, fade),
+                None,
+                &tip,
+            );
         }
     }
 }
@@ -2177,8 +3899,20 @@ fn draw_aim_reticle(
     let tick_len = 5.0 * z;
     let h_line = Line::new((c.x - tick_len, c.y), (c.x + tick_len, c.y));
     let v_line = Line::new((c.x, c.y - tick_len * 0.5), (c.x, c.y + tick_len * 0.5));
-    base.stroke(&Stroke::new(1.5 * z), Affine::IDENTITY, palette::WHITE, None, &h_line);
-    base.stroke(&Stroke::new(1.5 * z), Affine::IDENTITY, palette::WHITE, None, &v_line);
+    base.stroke(
+        &Stroke::new(1.5 * z),
+        Affine::IDENTITY,
+        palette::WHITE,
+        None,
+        &h_line,
+    );
+    base.stroke(
+        &Stroke::new(1.5 * z),
+        Affine::IDENTITY,
+        palette::WHITE,
+        None,
+        &v_line,
+    );
 }
 
 /// Computes the screen-space position of a [`FloatingTextSnapshot`], rising visually upward
@@ -2229,21 +3963,27 @@ fn draw_floating_texts(
         let col = palette::with_alpha(palette::rgba(ft.color), alpha);
         let outline_col = palette::with_alpha(palette::INK_PRIMARY, alpha * 0.95);
         base.stroke(
-            &Stroke::new(3.8 * z).with_caps(Cap::Round).with_join(Join::Round),
+            &Stroke::new(3.8 * z)
+                .with_caps(Cap::Round)
+                .with_join(Join::Round),
             Affine::IDENTITY,
             outline_col,
             None,
             &text_path,
         );
         base.stroke(
-            &Stroke::new(1.9 * z).with_caps(Cap::Round).with_join(Join::Round),
+            &Stroke::new(1.9 * z)
+                .with_caps(Cap::Round)
+                .with_join(Join::Round),
             Affine::IDENTITY,
             col,
             None,
             &text_path,
         );
         emissive.stroke(
-            &Stroke::new(2.2 * z).with_caps(Cap::Round).with_join(Join::Round),
+            &Stroke::new(2.2 * z)
+                .with_caps(Cap::Round)
+                .with_join(Join::Round),
             Affine::IDENTITY,
             palette::with_alpha(palette::rgba(ft.color), alpha * 0.7),
             None,
@@ -2478,7 +4218,9 @@ fn append_vector_glyph(path: &mut BezPath, ch: char, x: f64, y: f64, w: f64, h: 
 
 fn build_iso_arc(center: Point, rx: f64, ry: f64, start_angle: f64, sweep: f64) -> BezPath {
     let mut path = BezPath::new();
-    let steps = ((sweep.abs() / std::f64::consts::TAU) * 40.0).ceil().max(4.0) as usize;
+    let steps = ((sweep.abs() / std::f64::consts::TAU) * 40.0)
+        .ceil()
+        .max(4.0) as usize;
     for i in 0..=steps {
         let t = i as f64 / steps as f64;
         let a = start_angle + sweep * t;

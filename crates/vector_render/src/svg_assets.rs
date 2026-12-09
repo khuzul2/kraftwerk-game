@@ -1,6 +1,6 @@
 //! Embedded SVG asset ingestion and cached `vello::Scene` fragment library.
 //!
-//! All 14 canonical SVGs in `assets/svg/` are embedded at compile time via `include_str!`
+//! All 24 canonical SVGs in `assets/svg/` are embedded at compile time via `include_str!`
 //! so binaries and tests run with zero runtime filesystem dependency.
 
 use game_data::AoiExpression;
@@ -23,10 +23,10 @@ impl std::fmt::Debug for SvgAsset {
     }
 }
 
-/// Immutable library of all embedded KRAFTWERK SVG character, enemy, and architecture parts.
+/// Immutable library of all 24 embedded KRAFTWERK SVG character, enemy, prop, and architecture parts.
 #[derive(Clone, Debug)]
 pub struct SvgLibrary {
-    // Aoi Takahashi rig parts
+    // Aoi Takahashi rig parts (6)
     pub torso_jacket: SvgAsset,
     pub head_focused: SvgAsset,
     pub head_ecstatic: SvgAsset,
@@ -34,17 +34,27 @@ pub struct SvgLibrary {
     pub head_exhausted: SvgAsset,
     pub head_determined: SvgAsset,
 
-    // Enemy & Boss SVG sheets
+    // Enemy & Boss SVG sheets (10)
     pub ground_hum: SvgAsset,
     pub noise_gate_closed: SvgAsset,
     pub noise_gate_open: SvgAsset,
     pub sub_golem: SvgAsset,
     pub eviction_transformer: SvgAsset,
+    pub hi_pass_drone: SvgAsset,
+    pub feedback_swarmer: SvgAsset,
+    pub phase_linker: SvgAsset,
+    pub radiator_warden: SvgAsset,
+    pub capacitor_tower: SvgAsset,
 
-    // 2:1 Isometric Berlin architectural modules
+    // 2:1 Isometric Berlin architectural modules & props (8)
     pub wg_studio_backdrop: SvgAsset,
     pub spaeti_corner_facade: SvgAsset,
     pub altbau_wall_module: SvgAsset,
+    pub hinterhof_courtyard_facade: SvgAsset,
+    pub ubahn_tunnel_wall: SvgAsset,
+    pub prop_voltage_pylon: SvgAsset,
+    pub prop_supply_crate: SvgAsset,
+    pub prop_cover_pillar: SvgAsset,
 }
 
 /// Errors encountered while parsing or encoding embedded SVG assets.
@@ -63,7 +73,7 @@ impl std::fmt::Display for SvgLoadError {
 impl std::error::Error for SvgLoadError {}
 
 impl SvgLibrary {
-    /// Parses and pre-encodes all 14 embedded SVGs into reusable `vello::Scene` fragments.
+    /// Parses and pre-encodes all 24 embedded SVGs into reusable `vello::Scene` fragments.
     pub fn new() -> Result<Self, SvgLoadError> {
         Ok(Self {
             torso_jacket: load_embedded_svg(
@@ -110,6 +120,26 @@ impl SvgLibrary {
                 "enemies/eviction_transformer",
                 include_str!("../../../assets/svg/enemies/eviction_transformer.svg"),
             )?,
+            hi_pass_drone: load_embedded_svg(
+                "enemies/hi_pass_drone",
+                include_str!("../../../assets/svg/enemies/hi_pass_drone.svg"),
+            )?,
+            feedback_swarmer: load_embedded_svg(
+                "enemies/feedback_swarmer",
+                include_str!("../../../assets/svg/enemies/feedback_swarmer.svg"),
+            )?,
+            phase_linker: load_embedded_svg(
+                "enemies/phase_linker",
+                include_str!("../../../assets/svg/enemies/phase_linker.svg"),
+            )?,
+            radiator_warden: load_embedded_svg(
+                "enemies/radiator_warden",
+                include_str!("../../../assets/svg/enemies/radiator_warden.svg"),
+            )?,
+            capacitor_tower: load_embedded_svg(
+                "enemies/capacitor_tower",
+                include_str!("../../../assets/svg/enemies/capacitor_tower.svg"),
+            )?,
             wg_studio_backdrop: load_embedded_svg(
                 "env/wg_studio_backdrop",
                 include_str!("../../../assets/svg/env/wg_studio_backdrop.svg"),
@@ -121,6 +151,26 @@ impl SvgLibrary {
             altbau_wall_module: load_embedded_svg(
                 "env/altbau_wall_module",
                 include_str!("../../../assets/svg/env/altbau_wall_module.svg"),
+            )?,
+            hinterhof_courtyard_facade: load_embedded_svg(
+                "env/hinterhof_courtyard_facade",
+                include_str!("../../../assets/svg/env/hinterhof_courtyard_facade.svg"),
+            )?,
+            ubahn_tunnel_wall: load_embedded_svg(
+                "env/ubahn_tunnel_wall",
+                include_str!("../../../assets/svg/env/ubahn_tunnel_wall.svg"),
+            )?,
+            prop_voltage_pylon: load_embedded_svg(
+                "env/prop_voltage_pylon",
+                include_str!("../../../assets/svg/env/prop_voltage_pylon.svg"),
+            )?,
+            prop_supply_crate: load_embedded_svg(
+                "env/prop_supply_crate",
+                include_str!("../../../assets/svg/env/prop_supply_crate.svg"),
+            )?,
+            prop_cover_pillar: load_embedded_svg(
+                "env/prop_cover_pillar",
+                include_str!("../../../assets/svg/env/prop_cover_pillar.svg"),
             )?,
         })
     }
@@ -137,8 +187,8 @@ impl SvgLibrary {
         }
     }
 
-    /// Iterates over all 14 loaded SVG assets for validation/introspection.
-    pub fn all_assets(&self) -> [&SvgAsset; 14] {
+    /// Iterates over all 24 loaded SVG assets for validation/introspection.
+    pub fn all_assets(&self) -> [&SvgAsset; 24] {
         [
             &self.torso_jacket,
             &self.head_focused,
@@ -151,9 +201,19 @@ impl SvgLibrary {
             &self.noise_gate_open,
             &self.sub_golem,
             &self.eviction_transformer,
+            &self.hi_pass_drone,
+            &self.feedback_swarmer,
+            &self.phase_linker,
+            &self.radiator_warden,
+            &self.capacitor_tower,
             &self.wg_studio_backdrop,
             &self.spaeti_corner_facade,
             &self.altbau_wall_module,
+            &self.hinterhof_courtyard_facade,
+            &self.ubahn_tunnel_wall,
+            &self.prop_voltage_pylon,
+            &self.prop_supply_crate,
+            &self.prop_cover_pillar,
         ]
     }
 }
@@ -193,7 +253,9 @@ fn parse_viewbox_origin(svg_xml: &str) -> Option<(f64, f64)> {
     let inner = &rest[1..];
     let end = inner.find(quote)?;
     let vb = &inner[..end];
-    let mut parts = vb.split(|c: char| c.is_ascii_whitespace() || c == ',').filter(|s| !s.is_empty());
+    let mut parts = vb
+        .split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .filter(|s| !s.is_empty());
     let min_x: f64 = parts.next()?.parse().ok()?;
     let min_y: f64 = parts.next()?.parse().ok()?;
     Some((min_x, min_y))

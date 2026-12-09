@@ -1,16 +1,17 @@
 //! 4K / 120 FPS synthetic stress benchmark measuring GPU-synchronized frame time
-//! (`vello` compute + half-res `wgpu` emissive bloom) on the local hardware GPU.
+//! (`vello` compute + half-res `wgpu` emissive bloom + rain/particles/ripples) on the local hardware GPU.
 
 use std::time::Instant;
 
 use anim_rig::AoiRigState;
-use engine_core::world::GameWorld;
-use game_data::{Act1ZoneId, AoiAnimState};
+use engine_core::world::{GameWorld, VisualEvent};
+use game_data::{Act1ZoneId, AoiAnimState, RainDensity};
 use glam::Vec2;
 use kurbo::{Affine, BezPath, Point, Stroke};
 use synth_dsp::telemetry::AudioTelemetry;
 use vector_render::{
-    construct_waveform_slash, palette, HeadlessGpu, SceneComposer, SvgLibrary, VectorGpuRenderer,
+    construct_waveform_slash, palette, HeadlessGpu, RenderEffectsConfig, SceneComposer, SvgLibrary,
+    VectorGpuRenderer,
 };
 
 struct BenchArgs {
@@ -64,7 +65,7 @@ fn main() {
     let gpu = HeadlessGpu::new().expect("Headless wgpu GPU initialization failed");
     println!("perf_bench GPU: {}", gpu.adapter_name);
     println!(
-        "perf_bench config: {}x{}, {} dynamic paths, {} measured frames (+10 warmup)",
+        "perf_bench config: {}x{}, {} dynamic paths, {} measured frames (+10 warmup, rain+particles+bloom)",
         args.width, args.height, args.paths, args.frames
     );
 
@@ -72,13 +73,19 @@ fn main() {
     let mut composer = SceneComposer::new();
     let mut renderer = VectorGpuRenderer::new(&gpu.device, args.width, args.height)
         .expect("VectorGpuRenderer created");
+    renderer.set_bloom_intensity(1.15);
 
-    let world = GameWorld::with_zone(Act1ZoneId::SpaetiAlleyRun1);
-    let snap = world.snapshot();
+    let world = GameWorld::with_zone(Act1ZoneId::Stage1SpaetiRain);
+    let mut snap = world.snapshot();
     let mut rig = AoiRigState::new();
     let vp = Vec2::new(args.width as f32, args.height as f32);
 
-    // Pre-build reusable template stroke/telemetry buffers
+    let effects_cfg = RenderEffectsConfig {
+        bloom_intensity: 1.15,
+        screen_shake: 1.0,
+        rain_density: RainDensity::High,
+    };
+
     let mut telemetry = AudioTelemetry::default();
     for (i, s) in telemetry.waveform.iter_mut().enumerate() {
         *s = ((i as f32 / 128.0) * std::f32::consts::TAU * 3.0).sin() * 0.7;
@@ -96,6 +103,21 @@ fn main() {
 
     for frame_idx in 0..total_frames {
         let phase = frame_idx as f32 * 0.08;
+        snap.tick = frame_idx as u64;
+        snap.visual_events.clear();
+        if frame_idx % 8 == 0 {
+            snap.visual_events.push(VisualEvent::ParticleBurst {
+                pos: Vec2::new((phase.sin()) * 3.0, (phase.cos()) * 2.0),
+                color: [0, 245, 212, 255],
+                count: 16,
+                speed: 6.5,
+            });
+            snap.visual_events.push(VisualEvent::BeatRing {
+                color: [255, 42, 133, 255],
+                radius: 2.8,
+            });
+        }
+
         let aoi_pose = rig.update(
             AoiAnimState::Run,
             snap.player.expression,
@@ -121,6 +143,7 @@ fn main() {
         }
 
         let t0 = Instant::now();
+        composer.update_effects(&snap, effects_cfg, 1.0 / 60.0);
         let (base_ref, emit_ref) = composer.compose(&snap, &aoi_pose, &telemetry, vp, &svg);
         let mut base = base_ref.clone();
         let mut emissive = emit_ref.clone();
@@ -173,7 +196,10 @@ fn main() {
     let p99_ms = frame_times_ms[p99_idx];
     let fps = 1000.0 / avg_ms;
 
-    println!("=== perf_bench Results ({}x{}, {} paths) ===", args.width, args.height, args.paths);
+    println!(
+        "=== perf_bench Results ({}x{}, {} paths) ===",
+        args.width, args.height, args.paths
+    );
     println!("avg_ms: {avg_ms:.3} ms");
     println!("p95_ms: {p95_ms:.3} ms");
     println!("p99_ms: {p99_ms:.3} ms");

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-36 -42 72 64">
+  <!-- Destructible Berlin Cassette & Hardware Supply Crate -->
+  <g stroke="#0B0D14" stroke-width="2.4" stroke-linejoin="round">
+    <polygon points="-24,-14 0,-26 24,-14 0,-2" fill="#3D4658"/>
+    <polygon points="-24,-14 0,-2 0,18 -24,6" fill="#2A3040"/>
+    <polygon points="0,-2 24,-14 24,6 0,18" fill="#1B202C"/>
+    <!-- Neon Amber Signal Shard Stripe -->
+    <polygon points="-18,-3 -4,4 -4,9 -18,2" fill="#FF9E2C" stroke="none"/>
+    <polygon points="6,3 18,-3 18,2 6,8" fill="#00F5D4" stroke="none"/>
+  </g>
+</svg>

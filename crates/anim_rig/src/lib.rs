@@ -306,4 +306,221 @@ mod tests {
         assert!(turret_open.louver_open > turret_closed.louver_open);
         assert!(turret_open.hit_stop_active);
     }
+
+    fn enemy_pose_is_finite(pose: &EnemyRigPose) -> bool {
+        vec2_is_finite(pose.offset)
+            && vec2_is_finite(pose.squash_scale)
+            && pose.tilt_rad.is_finite()
+            && pose.telegraph_charge.is_finite()
+            && pose.louver_open.is_finite()
+            && pose.ring_pulse.is_finite()
+            && pose.prism_bob.is_finite()
+            && pose.shield_pulse.is_finite()
+            && vec2_is_finite(pose.glitch_jitter)
+    }
+
+    #[test]
+    fn all_eleven_enemy_kinds_produce_finite_distinct_animation_profiles() {
+        let all_kinds = [
+            EnemyKind::SoundcheckDummy,
+            EnemyKind::GroundHum,
+            EnemyKind::StaticGlitch,
+            EnemyKind::NoiseGateTurret,
+            EnemyKind::SubGolemBouncer,
+            EnemyKind::HiPassDrone,
+            EnemyKind::FeedbackSwarmer,
+            EnemyKind::PhaseLinker,
+            EnemyKind::RadiatorWardenMidBoss,
+            EnemyKind::EvictionTransformerBoss,
+            EnemyKind::CapacitorTower,
+        ];
+
+        // 1. Every variant stays finite across idle, telegraph, beat, stagger, hit-flash, and NaN/Inf inputs.
+        for &kind in &all_kinds {
+            for tick in [0_u64, 5, 12, 23, 47] {
+                for &(tele, pulse, hit, stag, breached, phase) in &[
+                    (0.0, 0.0, false, false, false, 1_u8),
+                    (0.85, 0.90, false, false, false, 2_u8),
+                    (0.50, 0.50, true, true, true, 3_u8),
+                    (f32::NAN, f32::INFINITY, false, false, false, 2_u8),
+                ] {
+                    let pose = compute_enemy_rig_pose(
+                        kind, tick, tele, hit, stag, breached, phase, pulse,
+                    );
+                    assert!(
+                        enemy_pose_is_finite(&pose),
+                        "Non-finite pose for {kind:?} at tick {tick}: {pose:?}"
+                    );
+                    assert!(pose.squash_scale.x > 0.0 && pose.squash_scale.y > 0.0);
+                }
+            }
+        }
+
+        // 2. Archetype-specific motion checks for all 5 new Act I archetypes:
+        // HiPassDrone: agile banking tilt + hover bob + aggressive forward dip on telegraph.
+        let drone_idle =
+            compute_enemy_rig_pose(EnemyKind::HiPassDrone, 25, 0.0, false, false, false, 0, 0.2);
+        let drone_tele =
+            compute_enemy_rig_pose(EnemyKind::HiPassDrone, 25, 0.9, false, false, false, 0, 0.2);
+        assert!(drone_idle.tilt_rad.abs() > 0.02);
+        assert!(drone_idle.offset.y < -3.0);
+        assert!(drone_tele.offset.y > drone_idle.offset.y + 4.0);
+        assert!(drone_tele.tilt_rad > drone_idle.tilt_rad + 0.15);
+
+        // FeedbackSwarmer: frantic rapid jitter + tick-phase micro-hop bounce.
+        let swarmer_ground = compute_enemy_rig_pose(
+            EnemyKind::FeedbackSwarmer,
+            0,
+            0.0,
+            false,
+            false,
+            false,
+            0,
+            0.0,
+        );
+        let swarmer_hop = compute_enemy_rig_pose(
+            EnemyKind::FeedbackSwarmer,
+            8,
+            0.0,
+            false,
+            false,
+            false,
+            0,
+            0.0,
+        );
+        let swarmer_next = compute_enemy_rig_pose(
+            EnemyKind::FeedbackSwarmer,
+            9,
+            0.0,
+            false,
+            false,
+            false,
+            0,
+            0.0,
+        );
+        assert!(swarmer_hop.offset.y < swarmer_ground.offset.y - 1.5);
+        assert!((swarmer_next.offset.x - swarmer_hop.offset.x).abs() > 0.3);
+
+        // PhaseLinker: grounded tower base + slow pulsing prism_bob / shield_pulse + beat glow.
+        let linker_quiet =
+            compute_enemy_rig_pose(EnemyKind::PhaseLinker, 30, 0.0, false, false, false, 0, 0.0);
+        let linker_beat =
+            compute_enemy_rig_pose(EnemyKind::PhaseLinker, 75, 0.0, false, false, false, 0, 1.0);
+        assert_eq!(linker_quiet.offset, Vec2::ZERO);
+        assert_eq!(linker_beat.offset, Vec2::ZERO);
+        assert!((linker_quiet.prism_bob - linker_beat.prism_bob).abs() > 1.0);
+        assert!(linker_quiet.shield_pulse > 0.0);
+        assert!(linker_beat.ring_pulse > linker_quiet.ring_pulse);
+
+        // RadiatorWardenMidBoss: big squash-and-stretch windup + intensified Phase 2 vibration.
+        let warden_windup = compute_enemy_rig_pose(
+            EnemyKind::RadiatorWardenMidBoss,
+            10,
+            0.9,
+            false,
+            false,
+            false,
+            1,
+            0.2,
+        );
+        assert!(warden_windup.squash_scale.x > 1.15);
+        assert!(warden_windup.squash_scale.y < 0.88);
+        let warden_p1_amp: f32 = (0..24_u64)
+            .map(|tk| {
+                compute_enemy_rig_pose(
+                    EnemyKind::RadiatorWardenMidBoss,
+                    tk,
+                    0.0,
+                    false,
+                    false,
+                    false,
+                    1,
+                    0.0,
+                )
+                .offset
+                .length()
+            })
+            .sum();
+        let warden_p2_amp: f32 = (0..24_u64)
+            .map(|tk| {
+                compute_enemy_rig_pose(
+                    EnemyKind::RadiatorWardenMidBoss,
+                    tk,
+                    0.0,
+                    false,
+                    false,
+                    false,
+                    2,
+                    0.0,
+                )
+                .offset
+                .length()
+            })
+            .sum();
+        assert!(warden_p2_amp > warden_p1_amp * 1.8);
+
+        // CapacitorTower: stationary anchored base at rest, electric coil hum scales with beat_pulse.
+        let cap_rest = compute_enemy_rig_pose(
+            EnemyKind::CapacitorTower,
+            15,
+            0.0,
+            false,
+            false,
+            false,
+            0,
+            0.0,
+        );
+        let cap_pulse = compute_enemy_rig_pose(
+            EnemyKind::CapacitorTower,
+            15,
+            0.0,
+            false,
+            false,
+            false,
+            0,
+            1.0,
+        );
+        assert_eq!(cap_rest.offset, Vec2::ZERO);
+        assert!(cap_pulse.offset.length() > 0.25);
+        assert!(cap_pulse.ring_pulse > cap_rest.ring_pulse);
+
+        // 3. All 11 archetypes must have pairwise distinct multi-tick motion profiles.
+        let sample_ticks = [4_u64, 10, 17, 25, 36];
+        let profiles: Vec<Vec<EnemyRigPose>> = all_kinds
+            .iter()
+            .map(|&kind| {
+                sample_ticks
+                    .iter()
+                    .map(|&tk| {
+                        compute_enemy_rig_pose(kind, tk, 0.65, false, false, false, 2, 0.75)
+                    })
+                    .collect()
+            })
+            .collect();
+
+        for i in 0..profiles.len() {
+            for j in (i + 1)..profiles.len() {
+                let delta: f32 = profiles[i]
+                    .iter()
+                    .zip(&profiles[j])
+                    .map(|(a, b)| {
+                        (a.offset - b.offset).length()
+                            + (a.squash_scale - b.squash_scale).length() * 25.0
+                            + (a.tilt_rad - b.tilt_rad).abs() * 25.0
+                            + (a.louver_open - b.louver_open).abs() * 15.0
+                            + (a.ring_pulse - b.ring_pulse).abs() * 10.0
+                            + (a.prism_bob - b.prism_bob).abs() * 5.0
+                            + (a.shield_pulse - b.shield_pulse).abs() * 10.0
+                            + (a.glitch_jitter - b.glitch_jitter).length()
+                    })
+                    .sum();
+                assert!(
+                    delta > 2.0,
+                    "Enemy kinds {:?} and {:?} have insufficiently distinct profiles (delta={delta:.3})",
+                    all_kinds[i],
+                    all_kinds[j]
+                );
+            }
+        }
+    }
 }

@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-260 -320 520 420">
+  <defs>
+    <linearGradient id="courtyardLamp" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FF9E2C" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#FF9E2C" stop-opacity="0.0"/>
+    </linearGradient>
+  </defs>
+  <!-- Stage 3: Altbau Hinterhof Courtyard Facade (Anchored to 14_EnvRef Left Panel) -->
+  <g stroke="#0B0D14" stroke-width="3" stroke-linejoin="round">
+    <polygon points="-220,-275 0,-165 0,40 -220,-70" fill="#2D3445"/>
+    <polygon points="0,-165 220,-275 220,-70 0,40" fill="#1D2230"/>
+    <!-- Exposed Brick Patches -->
+    <polygon points="-175,-215 -140,-198 -140,-168 -175,-185" fill="#4A3236" stroke="none"/>
+    <polygon points="48,-220 92,-242 92,-206 48,-184" fill="#3B272B" stroke="none"/>
+    <!-- Courtyard Archways -->
+    <path d="M-125,-22 L-125,-92 Q-85,-118 -45,-72 L-45,18 Z" fill="#101320"/>
+    <path d="M45,18 L45,-72 Q85,-118 125,-92 L125,-22 Z" fill="#0E111B"/>
+    <!-- Upper Windows -->
+    <polygon points="-192,-238 -154,-219 -154,-166 -192,-185" fill="#121624"/>
+    <polygon points="-112,-198 -74,-179 -74,-126 -112,-145" fill="#121624"/>
+    <polygon points="74,-179 112,-198 112,-145 74,-126" fill="#101320"/>
+    <polygon points="154,-219 192,-238 192,-185 154,-166" fill="#101320"/>
+    <!-- Wrought-Iron Fire Escape Landings & Stairs -->
+    <polygon points="-198,-178 -146,-152 -146,-138 -198,-164" fill="#161B26"/>
+    <line x1="-186" y1="-158" x2="-152" y2="-102" stroke="#151926" stroke-width="3.2"/>
+    <polygon points="146,-152 198,-178 198,-164 146,-138" fill="#121620"/>
+    <line x1="186" y1="-158" x2="152" y2="-102" stroke="#121620" stroke-width="3.2"/>
+  </g>
+  <!-- Sodium-Amber Courtyard Lamp Cone -->
+  <circle cx="-118" cy="-126" r="6" fill="#FF9E2C" stroke="#0B0D14" stroke-width="2"/>
+  <polygon points="-118,-124 -180,28 -52,46" fill="url(#courtyardLamp)"/>
+</svg>

@@ -51,7 +51,16 @@
 
 ---
 
-## 3. Post-Demo Expansion (Acts II–V — Scoped After Act I Validation)
+## 3. Act I Full-Game Expansion ("Arrival & Static — 8-Stage Edition")
+*(Active 6-sprint roadmap building on baseline `a093f4d`; full blueprint in `implementation_plan.md`)*
+- **Sprint 1 (Data, Persistence & Beat/Piano-Roll Core):** `BeatPattern` (4-bar / 64-step Drum Machine + Beat Headroom + Beat-to-Gameplay engine), `PianoRollPattern` (4-beat × 2-octave Dark-Scale arpeggiator), Base-Synths-Only Act I mode (no FX in Act I; unlockable oscillators & drum sounds), `Stage 1`–`Stage 8` + `B-Side` zone schema, `GameSettings` (`settings.ron`) & `SaveProfile` (`save.ron`).
+- **Sprint 2 (11-Drum + 4-Bus Lock-Free Audio):** Zero-alloc synthesized 11-instrument drum engine driven directly by the player's 4-bar Beat, 5 new unlockable base oscillators, 4-bus volume mix (`Master/Synth/Music/SFX`), Pause low-pass audio muffle, and Studio rain/pad ambience.
+- **Sprint 3 (New Art & Biomes):** Concept refs (`12`–`14`) + analytical SVGs for `HiPassDrone`, `FeedbackSwarmer`, `PhaseLinker`, `RadiatorWarden` Mid-Boss, Hinterhof Courtyard, U8 U-Bahn Tunnel, cover pillars, Voltage Pylons, crates, and 4 Aoi cosmetic palettes.
+- **Sprint 4 (Full 8-Stage Campaign, Arenas & Juice):** All 8 Stages + B-Side, all 9 enemy/boss archetypes, 4 Boss Capacitor Towers, cover/pylons/crates, Signal Shard upgrades, Multi-Mode Soundcheck, S/A/B/C rank grading, vector shatter particles, rain splashes, hit-stop, and directional camera shake.
+- **Sprint 5 (Menus, Rotary Knobs, Drum Machine & Piano Roll UI):** Animated Main Menu, Pause Menu, Settings Modal + live Rhythm Calibrator, **Neukölln Studio Live-Set Prep Console** (4-Bar Drum Machine w/ preview, custom analytical rotary knobs + ADSR/Filter curves, 4-beat × 2-octave Piano Roll w/ Accent & Slide, Upgrades & Stage Intel, locked during stages!).
+- **Sprint 6 (Audits, Visual Verification & Standalone `.exe`):** Advisor & Game Designer audits, multi-screen smoke captures visually inspected, 4K/120 FPS & zero-alloc verification, standalone `dist/kraftwerk.exe` rebuild, and GitHub backup.
+
+## 4. Post-Demo Expansion (Acts II–V — Scoped After Act I Full Slice)
 Once the Act I Demo validates combat feel, onboarding, and community `.patch.ron` reception:
 - Act II (Mauerpark / Kreuzberg DIY + LFO/BBD + Resistor Baron + Minor Pentatonic/Dorian)
 - Act III (U-Bahn / Bunker Clubs + 4-op FM/Sidechain + The Monolith + Phrygian/Phrygian Dominant)

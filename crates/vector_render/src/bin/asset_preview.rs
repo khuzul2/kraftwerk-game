@@ -4,21 +4,28 @@ use std::path::PathBuf;
 
 use anim_rig::AoiRigState;
 use engine_core::world::{
-    AttackSnapshot, GameWorld, HazardKind, HazardSnapshot, PadFieldSnapshot, RenderSnapshot,
-    SimInput, SlideRibbonSnapshot,
+    ArenaObstacle, AttackSnapshot, EnemySnapshot, GameWorld, HazardKind, HazardSnapshot,
+    ObstacleKind, PadFieldSnapshot, PhaseTetherSnapshot, PickupKind, PickupSnapshot,
+    RailSurgeSnapshot, RenderSnapshot, SimInput, SlideRibbonSnapshot, SupplyCrate, SupplyDropKind,
+    VisualEvent, VoltagePylon,
 };
-use game_data::{Act1ZoneId, AoiAnimState, AoiExpression, EnemyKind, Waveform};
+use game_data::{
+    Act1ZoneId, AoiAnimState, AoiExpression, AoiPaletteId, EnemyKind, RainDensity, SoundcheckMode,
+    Waveform,
+};
 use glam::Vec2;
 use kurbo::{Affine, Ellipse, Line, Rect, Stroke};
 use synth_dsp::telemetry::AudioTelemetry;
 use vello::peniko::Fill;
 use vector_render::{
-    palette, HeadlessGpu, Isometric2To1, SceneComposer, SvgLibrary, VectorGpuRenderer,
+    palette, HeadlessGpu, Isometric2To1, RenderEffectsConfig, SceneComposer, SvgLibrary,
+    VectorGpuRenderer,
 };
 
 struct CliArgs {
     asset: String,
     anim: Option<AoiAnimState>,
+    palette: AoiPaletteId,
     frames: usize,
     width: u32,
     height: u32,
@@ -39,10 +46,20 @@ fn parse_anim(s: &str) -> Option<AoiAnimState> {
     }
 }
 
+fn parse_palette(s: &str) -> AoiPaletteId {
+    match s {
+        "tokyo" | "tokyo_midnight" => AoiPaletteId::TokyoMidnight,
+        "acid" | "berlin_acid" => AoiPaletteId::BerlinAcid,
+        "sodium" | "sodium_industrial" => AoiPaletteId::SodiumIndustrial,
+        _ => AoiPaletteId::OliveClassic,
+    }
+}
+
 fn parse_args() -> CliArgs {
     let mut args = std::env::args().skip(1);
     let mut asset = "aoi".to_string();
     let mut anim = None;
+    let mut palette_id = AoiPaletteId::OliveClassic;
     let mut frames = 1usize;
     let mut width = 1280u32;
     let mut height = 720u32;
@@ -63,6 +80,11 @@ fn parse_args() -> CliArgs {
                     if anim.is_none() {
                         eprintln!("Unknown --anim '{v}', defaulting to Idle");
                     }
+                }
+            }
+            "--palette" => {
+                if let Some(v) = args.next() {
+                    palette_id = parse_palette(&v);
                 }
             }
             "--frames" => {
@@ -107,6 +129,7 @@ fn parse_args() -> CliArgs {
     CliArgs {
         asset,
         anim,
+        palette: palette_id,
         frames,
         width,
         height,
@@ -125,7 +148,8 @@ fn synthetic_audio_telemetry(phase: f32) -> AudioTelemetry {
     let bin_len = tel.fft_bins.len() as f32;
     for (i, bin) in tel.fft_bins.iter_mut().enumerate() {
         let f = i as f32 / bin_len;
-        *bin = ((1.0 - f * 0.65) * (0.55 + 0.45 * (phase + i as f32 * 0.45).sin())).clamp(0.1, 1.0);
+        *bin =
+            ((1.0 - f * 0.65) * (0.55 + 0.45 * (phase + i as f32 * 0.45).sin())).clamp(0.1, 1.0);
     }
     tel.rms_level = 0.72;
     tel.peak_transient = 0.68;
@@ -136,8 +160,74 @@ fn synthetic_audio_telemetry(phase: f32) -> AudioTelemetry {
     tel
 }
 
+fn make_enemy(id: u64, kind: EnemyKind, pos: Vec2) -> EnemySnapshot {
+    let mut e = EnemySnapshot {
+        id,
+        kind,
+        pos,
+        vel: Vec2::ZERO,
+        radius: 0.7,
+        hp: 80.0,
+        max_hp: 100.0,
+        shield: if kind == EnemyKind::SubGolemBouncer {
+            85.0
+        } else {
+            0.0
+        },
+        max_shield: if kind == EnemyKind::SubGolemBouncer {
+            110.0
+        } else {
+            0.0
+        },
+        gate_threshold: 32.0,
+        gate_breached: false,
+        poise: 50.0,
+        max_poise: 100.0,
+        staggered: false,
+        boss_phase: match kind {
+            EnemyKind::EvictionTransformerBoss => 3,
+            EnemyKind::RadiatorWardenMidBoss => 2,
+            _ => 0,
+        },
+        telegraph_ratio: 0.45,
+        hit_flash: false,
+        tethered_shielded: false,
+    };
+    if kind == EnemyKind::EvictionTransformerBoss {
+        e.hp = 420.0;
+        e.max_hp = 660.0;
+        e.shield = 60.0;
+        e.max_shield = 120.0;
+        e.radius = 1.4;
+    } else if kind == EnemyKind::RadiatorWardenMidBoss {
+        e.hp = 210.0;
+        e.max_hp = 420.0;
+        e.radius = 1.25;
+    }
+    e
+}
+
+fn warmup_vfx(composer: &mut SceneComposer, snap: &RenderSnapshot, density: RainDensity) {
+    let cfg = RenderEffectsConfig {
+        bloom_intensity: 1.0,
+        screen_shake: 0.0,
+        rain_density: density,
+    };
+    let mut s = snap.clone();
+    for step_idx in 0..36 {
+        s.tick = snap.tick + step_idx;
+        if step_idx != 18 {
+            s.visual_events.clear();
+        } else {
+            s.visual_events = snap.visual_events.clone();
+        }
+        composer.update_effects(&s, cfg, 1.0 / 60.0);
+    }
+}
+
 fn render_aoi_strip(
     anim: AoiAnimState,
+    palette_id: AoiPaletteId,
     frames: usize,
     width: u32,
     height: u32,
@@ -153,10 +243,11 @@ fn render_aoi_strip(
     let mut emissive = vello::Scene::new();
     let mut composer = SceneComposer::new();
 
-    let world = GameWorld::with_zone(Act1ZoneId::TitleIntro);
+    let world = GameWorld::with_zone(Act1ZoneId::Stage1SpaetiRain);
     let mut snap = world.snapshot();
     snap.player.pos = Vec2::ZERO;
     snap.player.anim_state = anim;
+    snap.player.palette = palette_id;
     snap.player.voice_heat = 42.0;
     snap.clock.beat_pulse = 0.65;
 
@@ -172,9 +263,11 @@ fn render_aoi_strip(
         let cell_vp = Vec2::new(cell_w as f32, cell_h as f32);
         let cell_iso = Isometric2To1::new(Vec2::new(0.0, 0.0), zoom, 44.0);
 
-        // Build isolated cell snapshot (shifted so Aoi stands cleanly at 78% cell height)
         let mut cell_snap = snap.clone();
         cell_snap.enemies.clear();
+        cell_snap.obstacles.clear();
+        cell_snap.pylons.clear();
+        cell_snap.crates.clear();
         cell_snap.pickups.clear();
         cell_snap.portal_pos = None;
         cell_snap.player.expression = pose.expression;
@@ -184,8 +277,12 @@ fn render_aoi_strip(
         let cell_center_y_offset = cell_h * 0.25;
         let cell_origin_xform = Affine::translate((cell_x0, cell_y0 + cell_center_y_offset));
 
-        // Draw subtle studio grid card in cell
-        let card = Rect::new(cell_x0 + 4.0, cell_y0 + 4.0, cell_x0 + cell_w - 4.0, cell_y0 + cell_h - 4.0);
+        let card = Rect::new(
+            cell_x0 + 4.0,
+            cell_y0 + 4.0,
+            cell_x0 + cell_w - 4.0,
+            cell_y0 + cell_h - 4.0,
+        );
         base.stroke(
             &Stroke::new(1.5),
             Affine::IDENTITY,
@@ -205,7 +302,6 @@ fn render_aoi_strip(
         let (c_base, c_emit) =
             composer.compose_with_camera(&cell_snap, &pose, &telemetry, cell_vp, cell_iso, svg);
 
-        // Clip each cell so skyline/ground from TitleIntro stays crisp inside its cell
         base.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &card);
         base.append(c_base, Some(cell_origin_xform));
         base.pop_layer();
@@ -225,88 +321,107 @@ fn render_single_enemy_or_sheet(
     svg: &SvgLibrary,
 ) -> (vello::Scene, vello::Scene) {
     let mut composer = SceneComposer::new();
-    let mut world = GameWorld::with_zone(Act1ZoneId::SpaetiAlleyRun1);
+    composer.draw_world_boss_bar = true;
+    let mut world = GameWorld::with_zone(Act1ZoneId::Stage1SpaetiRain);
     let mut snap = world.snapshot();
     snap.enemies.clear();
+    snap.obstacles.clear();
+    snap.pylons.clear();
+    snap.crates.clear();
     snap.pickups.clear();
     snap.portal_pos = None;
-    snap.player.pos = Vec2::new(-50.0, -50.0); // hide player offscreen for isolated enemy showcase
+    snap.player.pos = Vec2::new(-50.0, -50.0);
     snap.tick = 42;
     snap.clock.beat_pulse = 0.72;
 
     let telemetry = synthetic_audio_telemetry(1.2);
     let vp = Vec2::new(width as f32, height as f32);
 
-    let make_enemy = |kind: EnemyKind, pos: Vec2| {
-        let mut w = GameWorld::with_zone(Act1ZoneId::TitleIntro);
-        let _ = w.step(&SimInput::default());
-        let mut e = engine_core::world::EnemySnapshot {
-            id: 1,
-            kind,
-            pos,
-            vel: Vec2::ZERO,
-            radius: 0.7,
-            hp: 80.0,
-            max_hp: 100.0,
-            shield: if kind == EnemyKind::SubGolemBouncer { 85.0 } else { 0.0 },
-            max_shield: if kind == EnemyKind::SubGolemBouncer { 110.0 } else { 0.0 },
-            gate_threshold: 32.0,
-            gate_breached: false,
-            poise: 50.0,
-            max_poise: 100.0,
-            staggered: false,
-            boss_phase: if kind == EnemyKind::EvictionTransformerBoss { 3 } else { 0 },
-            telegraph_ratio: 0.45,
-            hit_flash: false,
-        };
-        if kind == EnemyKind::EvictionTransformerBoss {
-            e.hp = 420.0;
-            e.max_hp = 660.0;
-            e.shield = 60.0;
-            e.max_shield = 120.0;
-        }
-        e
-    };
-
     let iso = match asset {
         "enemies_sheet" => {
-            snap.enemies.push(make_enemy(EnemyKind::GroundHum, Vec2::new(-4.8, 3.6)));
-            snap.enemies.push(make_enemy(EnemyKind::StaticGlitch, Vec2::new(-2.4, 1.8)));
-            let mut ng_closed = make_enemy(EnemyKind::NoiseGateTurret, Vec2::new(0.0, 0.0));
+            snap.enemies
+                .push(make_enemy(1, EnemyKind::GroundHum, Vec2::new(-4.8, 3.6)));
+            snap.enemies
+                .push(make_enemy(2, EnemyKind::StaticGlitch, Vec2::new(-2.4, 1.8)));
+            let mut ng_closed = make_enemy(3, EnemyKind::NoiseGateTurret, Vec2::new(0.0, 0.0));
             ng_closed.gate_breached = false;
             snap.enemies.push(ng_closed);
-            let mut ng_open = make_enemy(EnemyKind::NoiseGateTurret, Vec2::new(2.2, -1.8));
-            ng_open.id = 2;
+            let mut ng_open = make_enemy(4, EnemyKind::NoiseGateTurret, Vec2::new(2.2, -1.8));
             ng_open.gate_breached = true;
             snap.enemies.push(ng_open);
-            snap.enemies.push(make_enemy(EnemyKind::SubGolemBouncer, Vec2::new(4.8, -3.6)));
-            Isometric2To1::new(Vec2::new(0.0, 0.0), (height as f32 / 720.0) * 1.15, 44.0)
+            snap.enemies
+                .push(make_enemy(5, EnemyKind::SubGolemBouncer, Vec2::new(4.8, -3.6)));
+            Isometric2To1::new(Vec2::ZERO, (height as f32 / 720.0) * 1.15, 44.0)
+        }
+        "new_enemies" => {
+            snap.zone = Act1ZoneId::Stage6RelayPerimeter;
+            snap.enemies
+                .push(make_enemy(1, EnemyKind::HiPassDrone, Vec2::new(-4.2, 3.2)));
+            snap.enemies
+                .push(make_enemy(2, EnemyKind::FeedbackSwarmer, Vec2::new(-1.4, 1.1)));
+            let linker_pos = Vec2::new(1.6, -1.2);
+            snap.enemies.push(make_enemy(3, EnemyKind::PhaseLinker, linker_pos));
+            let mut cap = make_enemy(4, EnemyKind::CapacitorTower, Vec2::new(4.5, -3.4));
+            cap.tethered_shielded = true;
+            snap.enemies.push(cap);
+            snap.phase_tethers.push(PhaseTetherSnapshot {
+                from: linker_pos,
+                to: Vec2::new(-1.4, 1.1),
+            });
+            Isometric2To1::new(Vec2::new(0.0, -0.4), (height as f32 / 720.0) * 1.25, 44.0)
+        }
+        "radiator_warden" => {
+            snap.zone = Act1ZoneId::Stage4BoilerMidBoss;
+            snap.enemies.push(make_enemy(
+                1,
+                EnemyKind::RadiatorWardenMidBoss,
+                Vec2::new(0.0, 0.2),
+            ));
+            snap.hazards.push(HazardSnapshot {
+                id: 1,
+                kind: HazardKind::SteamWave,
+                origin: Vec2::new(0.0, 0.2),
+                pos: Vec2::new(0.0, 0.2),
+                radius: 3.1,
+                parried: false,
+                age_norm: 0.35,
+            });
+            snap.visual_events.push(VisualEvent::ParticleBurst {
+                pos: Vec2::new(0.0, 0.2),
+                color: [255, 158, 44, 255],
+                count: 18,
+                speed: 5.5,
+            });
+            Isometric2To1::new(Vec2::new(0.0, -1.0), (height as f32 / 720.0) * 1.45, 44.0)
         }
         "ground_hum" => {
-            snap.enemies.push(make_enemy(EnemyKind::GroundHum, Vec2::ZERO));
+            snap.enemies
+                .push(make_enemy(1, EnemyKind::GroundHum, Vec2::ZERO));
             Isometric2To1::new(Vec2::new(0.0, -0.5), (height as f32 / 720.0) * 2.2, 44.0)
         }
         "static_glitch" => {
-            snap.enemies.push(make_enemy(EnemyKind::StaticGlitch, Vec2::ZERO));
+            snap.enemies
+                .push(make_enemy(1, EnemyKind::StaticGlitch, Vec2::ZERO));
             Isometric2To1::new(Vec2::new(0.0, -0.5), (height as f32 / 720.0) * 2.2, 44.0)
         }
         "noise_gate" => {
-            let mut closed = make_enemy(EnemyKind::NoiseGateTurret, Vec2::new(-1.5, 1.5));
+            let mut closed = make_enemy(1, EnemyKind::NoiseGateTurret, Vec2::new(-1.5, 1.5));
             closed.gate_breached = false;
-            let mut open = make_enemy(EnemyKind::NoiseGateTurret, Vec2::new(1.5, -1.5));
-            open.id = 2;
+            let mut open = make_enemy(2, EnemyKind::NoiseGateTurret, Vec2::new(1.5, -1.5));
             open.gate_breached = true;
             snap.enemies.push(closed);
             snap.enemies.push(open);
             Isometric2To1::new(Vec2::new(0.0, -0.5), (height as f32 / 720.0) * 1.8, 44.0)
         }
         "sub_golem" => {
-            snap.enemies.push(make_enemy(EnemyKind::SubGolemBouncer, Vec2::ZERO));
+            snap.enemies
+                .push(make_enemy(1, EnemyKind::SubGolemBouncer, Vec2::ZERO));
             Isometric2To1::new(Vec2::new(0.0, -0.8), (height as f32 / 720.0) * 1.8, 44.0)
         }
         "eviction_boss" => {
-            snap.zone = Act1ZoneId::EvictionTransformerBoss;
-            snap.enemies.push(make_enemy(EnemyKind::EvictionTransformerBoss, Vec2::ZERO));
+            snap.zone = Act1ZoneId::Stage8SubstationBoss;
+            snap.enemies
+                .push(make_enemy(1, EnemyKind::EvictionTransformerBoss, Vec2::ZERO));
             Isometric2To1::new(Vec2::new(0.0, -1.2), (height as f32 / 720.0) * 1.45, 44.0)
         }
         _ => Isometric2To1::for_viewport(Vec2::ZERO, vp),
@@ -323,25 +438,30 @@ fn render_single_enemy_or_sheet(
         1.0 / 120.0,
     );
 
+    warmup_vfx(&mut composer, &snap, RainDensity::Medium);
     let (b, e) = composer.compose_with_camera(&snap, &aoi_pose, &telemetry, vp, iso, svg);
     (b.clone(), e.clone())
 }
 
 fn render_full_scene(
     asset: &str,
+    palette_id: AoiPaletteId,
     width: u32,
     height: u32,
     svg: &SvgLibrary,
 ) -> (vello::Scene, vello::Scene) {
     let mut composer = SceneComposer::new();
+    composer.draw_world_boss_bar = true;
     let vp = Vec2::new(width as f32, height as f32);
     let telemetry = synthetic_audio_telemetry(1.4);
 
     match asset {
         "wg_hub" => {
-            let mut world = GameWorld::with_zone(Act1ZoneId::NeukoellnWgHub);
+            let mut world = GameWorld::with_zone(Act1ZoneId::NeukoellnWgStudio);
             let _ = world.step(&SimInput::default());
-            let snap = world.snapshot();
+            let mut snap = world.snapshot();
+            snap.player.palette = palette_id;
+            snap.soundcheck_mode = SoundcheckMode::NoiseGate;
             let mut rig = AoiRigState::new();
             let aoi_pose = rig.update(
                 snap.player.anim_state,
@@ -351,25 +471,160 @@ fn render_full_scene(
                 snap.clock.beat_pulse,
                 1.0 / 120.0,
             );
+            warmup_vfx(&mut composer, &snap, RainDensity::Medium);
             let (b, e) = composer.compose(&snap, &aoi_pose, &telemetry, vp, svg);
             (b.clone(), e.clone())
         }
         "spaeti_street" => {
-            let mut world = GameWorld::with_zone(Act1ZoneId::SpaetiAlleyRun1);
+            let mut world = GameWorld::with_zone(Act1ZoneId::Stage1SpaetiRain);
             let _ = world.step(&SimInput {
                 move_vec: Vec2::new(1.0, 0.2),
                 aim_world: Vec2::new(4.0, -1.0),
                 ..Default::default()
             });
             let mut snap = world.snapshot();
+            snap.player.palette = palette_id;
             snap.clock.beat_pulse = 0.78;
+            warmup_vfx(&mut composer, &snap, RainDensity::High);
             let aoi_pose = AoiRigState::sample_animation_frame(AoiAnimState::Run, 4, 12);
             let (b, e) = composer.compose(&snap, &aoi_pose, &telemetry, vp, svg);
             (b.clone(), e.clone())
         }
+        "stage3_hinterhof" => {
+            let mut world = GameWorld::with_zone(Act1ZoneId::Stage3AltbauHinterhof);
+            let _ = world.step(&SimInput::default());
+            let mut snap = world.snapshot();
+            snap.player.pos = Vec2::new(-3.4, 1.5);
+            snap.player.palette = palette_id;
+            snap.clock.beat_pulse = 0.75;
+            snap.obstacles = vec![
+                ArenaObstacle {
+                    id: 1,
+                    pos: Vec2::new(-1.8, -1.5),
+                    radius: 0.72,
+                    kind: ObstacleKind::ConcretePillar,
+                },
+                ArenaObstacle {
+                    id: 2,
+                    pos: Vec2::new(2.2, 2.0),
+                    radius: 0.72,
+                    kind: ObstacleKind::ConcretePillar,
+                },
+            ];
+            snap.pylons = vec![VoltagePylon {
+                id: 1,
+                pos: Vec2::new(0.2, 0.2),
+                charge: 1.0,
+                cooldown_ticks: 0,
+            }];
+            snap.crates = vec![SupplyCrate {
+                id: 1,
+                pos: Vec2::new(-4.5, -2.5),
+                hp: 30.0,
+                drop: SupplyDropKind::CryoHeatVent,
+            }];
+            snap.pickups = vec![
+                PickupSnapshot {
+                    id: 1,
+                    pos: Vec2::new(-2.0, 3.0),
+                    kind: PickupKind::SignalShards(15),
+                    label: "+15 SHARDS".to_string(),
+                },
+                PickupSnapshot {
+                    id: 2,
+                    pos: Vec2::new(1.5, 3.2),
+                    kind: PickupKind::BatteryHp(25.0),
+                    label: "+25 HP".to_string(),
+                },
+            ];
+            snap.enemies.push(make_enemy(
+                10,
+                EnemyKind::NoiseGateTurret,
+                Vec2::new(3.8, -1.6),
+            ));
+            snap.visual_events.push(VisualEvent::EmpRing {
+                pos: Vec2::new(0.2, 0.2),
+                radius: 3.4,
+                color: [0, 245, 212, 255],
+            });
+            warmup_vfx(&mut composer, &snap, RainDensity::Medium);
+            let aoi_pose = AoiRigState::sample_animation_frame(AoiAnimState::LeadSlash, 5, 12);
+            let (b, e) = composer.compose(&snap, &aoi_pose, &telemetry, vp, svg);
+            (b.clone(), e.clone())
+        }
+        "stage5_ubahn" => {
+            let mut world = GameWorld::with_zone(Act1ZoneId::Stage5UBahnTunnel);
+            let _ = world.step(&SimInput::default());
+            let mut snap = world.snapshot();
+            snap.player.pos = Vec2::new(-3.2, -2.0);
+            snap.player.palette = palette_id;
+            snap.clock.beat_pulse = 0.8;
+            snap.rail_surge = Some(RailSurgeSnapshot {
+                active: true,
+                telegraphing: false,
+                y_min: 0.4,
+                y_max: 2.2,
+            });
+            snap.obstacles = vec![ArenaObstacle {
+                id: 1,
+                pos: Vec2::new(-0.8, -1.5),
+                radius: 0.72,
+                kind: ObstacleKind::UBahnBeam,
+            }];
+            snap.enemies = vec![
+                make_enemy(21, EnemyKind::HiPassDrone, Vec2::new(2.2, -2.4)),
+                make_enemy(22, EnemyKind::FeedbackSwarmer, Vec2::new(3.4, 2.8)),
+                make_enemy(23, EnemyKind::StaticGlitch, Vec2::new(4.8, -0.5)),
+            ];
+            snap.hazards.push(HazardSnapshot {
+                id: 1,
+                kind: HazardKind::HiPassDart,
+                origin: Vec2::new(2.2, -2.4),
+                pos: Vec2::new(-0.6, -2.1),
+                radius: 0.35,
+                parried: false,
+                age_norm: 0.25,
+            });
+            warmup_vfx(&mut composer, &snap, RainDensity::Medium);
+            let aoi_pose = AoiRigState::sample_animation_frame(AoiAnimState::Run, 3, 12);
+            let (b, e) = composer.compose(&snap, &aoi_pose, &telemetry, vp, svg);
+            (b.clone(), e.clone())
+        }
+        "stage8_boss" => {
+            let mut world = GameWorld::with_zone(Act1ZoneId::Stage8SubstationBoss);
+            let _ = world.step(&SimInput::default());
+            let mut snap = world.snapshot();
+            snap.player.pos = Vec2::new(-4.5, 2.8);
+            snap.player.aim_dir = Vec2::new(0.85, -0.5).normalize();
+            snap.player.palette = palette_id;
+            snap.clock.beat_pulse = 0.88;
+            snap.enemies = vec![
+                make_enemy(1, EnemyKind::EvictionTransformerBoss, Vec2::new(0.0, -0.4)),
+                make_enemy(2, EnemyKind::CapacitorTower, Vec2::new(-6.2, -4.2)),
+                make_enemy(3, EnemyKind::CapacitorTower, Vec2::new(6.2, -4.2)),
+                make_enemy(4, EnemyKind::CapacitorTower, Vec2::new(-6.2, 4.2)),
+                make_enemy(5, EnemyKind::CapacitorTower, Vec2::new(6.2, 4.2)),
+            ];
+            snap.visual_events = vec![
+                VisualEvent::ParticleBurst {
+                    pos: Vec2::new(0.0, -0.4),
+                    color: [255, 42, 133, 255],
+                    count: 24,
+                    speed: 6.5,
+                },
+                VisualEvent::BeatRing {
+                    color: [0, 245, 212, 255],
+                    radius: 3.0,
+                },
+            ];
+            warmup_vfx(&mut composer, &snap, RainDensity::High);
+            let aoi_pose = AoiRigState::sample_animation_frame(AoiAnimState::SubSlam, 6, 12);
+            let (b, e) = composer.compose(&snap, &aoi_pose, &telemetry, vp, svg);
+            (b.clone(), e.clone())
+        }
         _ => {
-            // Rich combat_scene showcase in TransformerYardRun2 with active slashes, slides, pad dome & enemies
-            let mut world = GameWorld::with_zone(Act1ZoneId::TransformerYardRun2);
+            // Rich combat_scene showcase in Stage7SwitchyardGauntlet
+            let mut world = GameWorld::with_zone(Act1ZoneId::Stage7SwitchyardGauntlet);
             for _ in 0..16 {
                 let _ = world.step(&SimInput {
                     move_vec: Vec2::new(0.8, 0.0),
@@ -382,86 +637,26 @@ fn render_full_scene(
             snap.player.aim_dir = Vec2::new(0.95, -0.31).normalize();
             snap.player.anim_state = AoiAnimState::LeadSlash;
             snap.player.expression = AoiExpression::Determined;
+            snap.player.palette = palette_id;
             snap.player.voice_heat = 64.0;
             snap.clock.beat_pulse = 0.85;
 
-            // Ensure rich enemy variety in frame
             snap.enemies.clear();
-            snap.enemies.push(engine_core::world::EnemySnapshot {
-                id: 101,
-                kind: EnemyKind::GroundHum,
-                pos: Vec2::new(1.5, -2.5),
-                vel: Vec2::ZERO,
-                radius: 0.55,
-                hp: 42.0,
-                max_hp: 65.0,
-                shield: 0.0,
-                max_shield: 0.0,
-                gate_threshold: 0.0,
-                gate_breached: false,
-                poise: 25.0,
-                max_poise: 45.0,
-                staggered: false,
-                boss_phase: 0,
-                telegraph_ratio: 0.65,
-                hit_flash: false,
-            });
-            snap.enemies.push(engine_core::world::EnemySnapshot {
-                id: 102,
-                kind: EnemyKind::StaticGlitch,
-                pos: Vec2::new(2.2, 2.4),
-                vel: Vec2::ZERO,
-                radius: 0.48,
-                hp: 36.0,
-                max_hp: 52.0,
-                shield: 0.0,
-                max_shield: 0.0,
-                gate_threshold: 0.0,
-                gate_breached: false,
-                poise: 15.0,
-                max_poise: 30.0,
-                staggered: false,
-                boss_phase: 0,
-                telegraph_ratio: 0.35,
-                hit_flash: false,
-            });
-            snap.enemies.push(engine_core::world::EnemySnapshot {
-                id: 103,
-                kind: EnemyKind::NoiseGateTurret,
-                pos: Vec2::new(4.8, -1.8),
-                vel: Vec2::ZERO,
-                radius: 0.62,
-                hp: 70.0,
-                max_hp: 95.0,
-                shield: 0.0,
-                max_shield: 0.0,
-                gate_threshold: 32.0,
-                gate_breached: true,
-                poise: 40.0,
-                max_poise: 60.0,
-                staggered: false,
-                boss_phase: 0,
-                telegraph_ratio: 0.2,
-                hit_flash: false,
-            });
-            snap.enemies.push(engine_core::world::EnemySnapshot {
-                id: 104,
-                kind: EnemyKind::SubGolemBouncer,
-                pos: Vec2::new(5.6, 1.8),
-                vel: Vec2::ZERO,
-                radius: 0.85,
-                hp: 135.0,
-                max_hp: 160.0,
-                shield: 80.0,
-                max_shield: 110.0,
-                gate_threshold: 0.0,
-                gate_breached: false,
-                poise: 70.0,
-                max_poise: 90.0,
-                staggered: false,
-                boss_phase: 0,
-                telegraph_ratio: 0.5,
-                hit_flash: false,
+            snap.enemies
+                .push(make_enemy(101, EnemyKind::GroundHum, Vec2::new(1.5, -2.5)));
+            snap.enemies
+                .push(make_enemy(102, EnemyKind::StaticGlitch, Vec2::new(2.2, 2.4)));
+            let mut ng = make_enemy(103, EnemyKind::NoiseGateTurret, Vec2::new(4.8, -1.8));
+            ng.gate_breached = true;
+            snap.enemies.push(ng);
+            let mut golem = make_enemy(104, EnemyKind::SubGolemBouncer, Vec2::new(5.6, 1.8));
+            golem.tethered_shielded = true;
+            snap.enemies.push(golem);
+            snap.enemies
+                .push(make_enemy(105, EnemyKind::PhaseLinker, Vec2::new(6.8, -0.2)));
+            snap.phase_tethers.push(PhaseTetherSnapshot {
+                from: Vec2::new(6.8, -0.2),
+                to: Vec2::new(5.6, 1.8),
             });
 
             snap.pad_fields.push(PadFieldSnapshot {
@@ -505,7 +700,20 @@ fn render_full_scene(
                 parried: false,
                 age_norm: 0.3,
             });
+            snap.visual_events = vec![
+                VisualEvent::ParticleBurst {
+                    pos: Vec2::new(2.2, 2.4),
+                    color: [255, 42, 133, 255],
+                    count: 20,
+                    speed: 6.0,
+                },
+                VisualEvent::BeatRing {
+                    color: [0, 245, 212, 255],
+                    radius: 2.4,
+                },
+            ];
 
+            warmup_vfx(&mut composer, &snap, RainDensity::High);
             let aoi_pose = AoiRigState::sample_animation_frame(AoiAnimState::LeadSlash, 6, 12);
             let (b, e) = composer.compose(&snap, &aoi_pose, &telemetry, vp, svg);
             (b.clone(), e.clone())
@@ -525,27 +733,46 @@ fn main() {
     let (base, emissive) = if cli.asset == "aoi" {
         let anim = cli.anim.unwrap_or(AoiAnimState::Idle);
         if cli.frames > 1 || cli.anim.is_some() {
-            render_aoi_strip(anim, cli.frames, cli.width, cli.height, &svg)
+            render_aoi_strip(anim, cli.palette, cli.frames, cli.width, cli.height, &svg)
         } else {
-            // Single hero portrait card of Aoi in Idle/Focused
             let mut composer = SceneComposer::new();
-            let world = GameWorld::with_zone(Act1ZoneId::TitleIntro);
+            let world = GameWorld::with_zone(Act1ZoneId::Stage1SpaetiRain);
             let mut snap = world.snapshot();
             snap.player.pos = Vec2::ZERO;
+            snap.player.palette = cli.palette;
             snap.player.voice_heat = 52.0;
             snap.clock.beat_pulse = 0.75;
             let pose = AoiRigState::sample_animation_frame(AoiAnimState::Idle, 4, 12);
             let telemetry = synthetic_audio_telemetry(0.5);
             let vp = Vec2::new(cli.width as f32, cli.height as f32);
-            let iso = Isometric2To1::new(Vec2::new(0.0, -0.8), (cli.height as f32 / 720.0) * 1.9, 44.0);
+            let iso = Isometric2To1::new(
+                Vec2::new(0.0, -0.8),
+                (cli.height as f32 / 720.0) * 1.9,
+                44.0,
+            );
             let (b, e) = composer.compose_with_camera(&snap, &pose, &telemetry, vp, iso, &svg);
             let mut b_clone = b.clone();
             let mut e_clone = e.clone();
-            // Highlight silhouette pedestal ellipse
             let center = iso.project_ground(Vec2::ZERO, vp);
-            let ring = Ellipse::new(center, (64.0 * iso.zoom as f64, 32.0 * iso.zoom as f64), 0.0);
-            b_clone.stroke(&Stroke::new(2.5), Affine::IDENTITY, palette::NEON_CYAN_OSC, None, &ring);
-            e_clone.stroke(&Stroke::new(3.0), Affine::IDENTITY, palette::NEON_CYAN_OSC, None, &ring);
+            let ring = Ellipse::new(
+                center,
+                (64.0 * iso.zoom as f64, 32.0 * iso.zoom as f64),
+                0.0,
+            );
+            b_clone.stroke(
+                &Stroke::new(2.5),
+                Affine::IDENTITY,
+                palette::NEON_CYAN_OSC,
+                None,
+                &ring,
+            );
+            e_clone.stroke(
+                &Stroke::new(3.0),
+                Affine::IDENTITY,
+                palette::NEON_CYAN_OSC,
+                None,
+                &ring,
+            );
             (b_clone, e_clone)
         }
     } else if matches!(
@@ -556,10 +783,12 @@ fn main() {
             | "sub_golem"
             | "eviction_boss"
             | "enemies_sheet"
+            | "new_enemies"
+            | "radiator_warden"
     ) {
         render_single_enemy_or_sheet(&cli.asset, cli.width, cli.height, &svg)
     } else {
-        render_full_scene(&cli.asset, cli.width, cli.height, &svg)
+        render_full_scene(&cli.asset, cli.palette, cli.width, cli.height, &svg)
     };
 
     renderer

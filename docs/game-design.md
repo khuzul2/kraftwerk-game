@@ -40,9 +40,21 @@ Traditional games separate rendering, gameplay logic, and audio into disconnecte
 
 ---
 
-## 3. Five-Act Progression Arc & Vertical Slice Scope
+## 3. Five-Act Progression Arc & Act I 8-Stage Structure
 
-> **Production Scope Lock (Decision 6):** Weeks 1–20 target a **complete, shippable Act I Vertical Slice / Demo (45–60 min)** validating combat feel, generative synth gameplay, MIDI/RON sharing, and 4K/120 FPS performance before scheduling Acts II–V production.
+> **Production Scope Lock:** Every Act consists of **8 numbered Stages** (`Stage 1` .. `Stage 8`) framed by a **Studio Prep → Locked Live Stage** loop. Before each stage, Aoi prepares in the **Act Studio** (*Neukölln WG Room* in Act I; distinct studio rooms in Acts II–V), designing the **4-Bar Drum Beat** and sculpting her **4 Synths + 4-Beat × 2-Octave Piano Rolls**. Once entering a stage, the Beat and Synths are **locked** until returning to the Studio.
+> **Act I Synthesis Restraint:** Act I features **Base Subtractive Synths ONLY with ZERO FX** (Delay, Overdrive, Bitcrusher, FM, Granular, Mastering unlock in Acts II–V). Across Act I's 8 stages, defeating enemies and bosses unlocks **new Base Oscillator Types** (`Triangle Sub`, `PWM Square`, `White/Pink Noise`, `Dual SuperSaw`, `Hard-Sync Acid`) and **new Drum Machine Sounds** (`Rimshot`, `808 Cowbell`, `909 Clap`, `Ride Cymbal`, `Crash Cymbal`, `Metallic Clank`, `Sub-808 Tom`).
+
+### Act I — Arrival & Static (8 Playable Stages + Optional B-Side)
+1. **Stage 1 — Hermannstraße Rain** (*Hirajoshi · 124 BPM*): Späti corner, Ground Hums & Static Glitches → Unlocks `Triangle Sub` osc + `Rimshot`.
+2. **Stage 2 — Späti Back-Alley** (*Hirajoshi · 126 BPM*): Introduces **Feedback Swarmers** & supply crates → Unlocks `808 Cowbell`.
+3. **Stage 3 — Altbau Hinterhof** (*Hirajoshi · 128 BPM*): Cover pillars, **Noise-Gate Turrets**, interactive **Voltage Pylons** → Unlocks `PWM Square` osc + `909 Clap`.
+4. **Stage 4 — Boiler House Cul-de-Sac (Mid-Boss)** (*Aeolian · 130 BPM*): **The Radiator Warden** (2-phase Altbau boiler automaton) → Unlocks `Ride Cymbal`, `White/Pink Noise` osc, and B-Side Challenge!
+5. **Stage 5 — U8 Hermannplatz Tunnel** (*Aeolian · 132 BPM*): Introduces **Hi-Pass Drones** & Third-Rail Voltage Surges → Unlocks `Crash Cymbal` + `Tokyo Midnight` jacket palette.
+6. **Stage 6 — Substation Perimeter** (*Aeolian · 134 BPM*): Introduces **Phase Linkers** tethering allies → Unlocks `Dual SuperSaw` osc + `Metallic Clank`.
+7. **Stage 7 — Bunker Approach Gauntlet** (*Phrygian · 136 BPM*): **Sub-Golem Bouncers** + full 7-archetype combined-arms gauntlet → Unlocks `Hard-Sync Acid` osc + `Sub-808 Tom`.
+8. **Stage 8 — Substation 09 (Act I Boss)** (*Phrygian · 138 BPM*): **The Eviction Transformer** (3 phases + 4 destructible Capacitor Towers + Half-Time Drop climax) → Act I Clear + `Berlin Acid` & `Sodium Industrial` palettes!
+- **Optional B-Side — Kotti Underground 142** (*Phrygian Dominant · 142 BPM*): 5-wave endurance challenge unlocked after Stage 4.
 
 ### Full Campaign Vision (~10 Hours Main / ~13–15 Hours Completionist)
 - **Gameplay Loop Split:** ~60% real-time combat & planar vector traversal, ~20% Synth Workbench + live Soundcheck tinkering (supported by in-combat Macro Wheel & quick-swap Rack Banks), and ~20% narrative dialogue & urban exploration.
@@ -95,20 +107,17 @@ To guarantee that combat always sounds like an authentic, atmospheric Berlin ele
 | **Slot 3** | `PAD / TEXTURE` | Utility / Field (time-dilation domes, Phase-Bridges, barriers, regen) | **Bar / Half-bar** sustained swells | Slow polyphonic dark triad/fifth drone + LFO shimmer |
 | **Slot 4** | `PERC / TRIGGER` | Parry / Counter (parry windows, deflections, EMP bursts, phase-step) | **Enemy Telegraph Beats** (visibly pulsed on the bar grid) | Transient impulse / 1-shot rhythmic counter-hit |
 
-### Generative Combat Firing Engine (Arpeggiator + Procedural Rhythm)
+### The 4-Bar Drum Machine ("The Beat Engine") & Piano Roll Arpeggiator
 
-Firing a synth weapon never plays one flat repetitive beep. Each slot embeds a **deterministic 120 Hz generative sequencer** driving both musical variation and kinetic attack geometry:
+Before each stage in the Act Studio, players program two tightly coupled musical layers that **lock in** for the upcoming stage:
 
-1. **Euclidean Rhythm Generator (`Bjorklund` `E(k, n, rotation)`):**
-   - Distributes `k` attack pulses as evenly as possible across `n` subdivisions (e.g., `E(3,8)` tresillo, `E(5,16)` hypnotic Berlin pulse, `E(7,16)` dense industrial burst).
-   - *Trade-off:* Higher `k` increases fire cadence and area saturation, but splits per-pulse poise damage and raises Rack Polyphony cost.
-2. **Arpeggiator & Turing Machine Shift Register:**
-   - **Arp Modes:** `Up`, `Down`, `UpDown`, `OctaveBounce`, `PedalRoot` (alternates root anchor with rising Dark Scale notes).
-   - **Turing Machine (`Lock ↔ Mutate`, `0–100%`):** A deterministic 8- or 16-step shift register. At `0%`, the weapon loops a tight hypnotic phrase; at `25–50%`, individual steps gradually mutate within the zone's Dark Scale so combat stays alive and evolving; at `100%`, full procedural dark variation.
-   - *Pitch-to-Angle Coupling:* Higher arpeggiated notes fan slightly tighter/higher-velocity along Aoi's aim cone, creating readable sweeping bullet/slash melodies!
-3. **TB-303 Accent & Slide Steps:**
-   - **Accent:** Triggered on Euclidean primary pulses or player On-Beat taps — boosts filter resonance + stroke width (+150%) and converts that shot into a **Critical Shield-Crack pulse**.
-   - **Slide (Portamento):** Glides pitch smoothly into the next step — visually and mechanically links two consecutive shots into a **continuous sweeping Bézier arc** that slices targets between both vectors!
+1. **4-Bar Drum Machine (`64 Steps = 4 Bars × 16 Steps`, Live Preview):**
+   - Players place Kicks, Snares/Claps, Closed/Open Hi-Hats, Rimshots, 808 Cowbells, Rides, Crashes, Metallic Clanks, and Sub-808 Toms over 4 bars locked to the stage's BPM.
+   - **Beat-to-Gameplay Mechanics:** Every programmed drum hit drives live combat modifiers deterministically on the `120 Hz` clock: **Kick** creates On-Beat Power Windows (`+40% dmg`, `-30% heat`), **Snare/Clap** creates `+60%` Poise windows & `2×` Parry heat vents (while cueing readable enemy telegraphs), **Closed Hat** boosts movement speed & Dash recharge, **Open Hat** passively cools Voice Heat, **808 Cowbell** doubles Crowd Resonance gain, **Ride** sustains Pad domes & boosts velocity, **Crash** triggers a bar-start projectile-clearing EMP ring, **Rimshot/Clank** lowers Noise-Gate thresholds (`-25%`), and **Sub-808 Tom** adds poise tremors.
+   - **Beat Headroom Budget (`35%–85%` Locked Groove Sweet Spot):** Rewards real, dynamic 4-bar Berlin grooves while penalizing empty dead air (`< 25%`) or overstuffed mix clipping (`> 90%`).
+2. **4-Beat × 2-Octave Dark-Scale Piano Roll Arpeggiator (Per Synth Slot):**
+   - Each of the 4 synth slots (`SUB`, `LEAD`, `PAD`, `PERC`) exposes custom hardware rotary knobs (Base Subtractive parameters in Act I — no FX until Acts II–V) plus an interactive **16-step (4-beat) × 2-octave Piano Roll** quantized strictly to the upcoming stage's Dark Scale.
+   - Clicking steps paints exact arpeggiator note pitches with per-step **Accent** (crit/shield-crack) and **Slide** (continuous sweeping Bézier plasma ribbon) toggles, auditioned live together with the 4-bar Drum Machine in the Studio!
 
 ### Deterministic Parameter-to-Physics Mapping (With Two-Sided Trade-Offs)
 

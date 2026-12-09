@@ -58,7 +58,103 @@ pub enum Waveform {
     Sine,
     Sawtooth,
     Square { pulse_width: f32 },
+    TriangleSub,
+    PwmSquare { pulse_width: f32 },
     Noise,
+    SuperSaw { spread_cents: f32 },
+    HardSyncAcid { sync_ratio: f32 },
+}
+
+impl Waveform {
+    /// Returns the parameterless `WaveformKind` badge for this oscillator.
+    pub fn kind(&self) -> WaveformKind {
+        match self {
+            Self::Sine => WaveformKind::Sine,
+            Self::Sawtooth => WaveformKind::Sawtooth,
+            Self::Square { .. } => WaveformKind::Square,
+            Self::TriangleSub => WaveformKind::TriangleSub,
+            Self::PwmSquare { .. } => WaveformKind::PwmSquare,
+            Self::Noise => WaveformKind::Noise,
+            Self::SuperSaw { .. } => WaveformKind::SuperSaw,
+            Self::HardSyncAcid { .. } => WaveformKind::HardSyncAcid,
+        }
+    }
+}
+
+/// Unlockable Act I base oscillator types (parameterless discriminant).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WaveformKind {
+    // Starters (available at Stage 1)
+    Sine,
+    Sawtooth,
+    Square,
+    // Act I Stage Unlocks
+    TriangleSub,
+    PwmSquare,
+    Noise,
+    SuperSaw,
+    HardSyncAcid,
+}
+
+impl WaveformKind {
+    /// All 8 Act I base oscillator types in canonical unlock order.
+    pub const ALL: [WaveformKind; 8] = [
+        Self::Sine,
+        Self::Sawtooth,
+        Self::Square,
+        Self::TriangleSub,
+        Self::PwmSquare,
+        Self::Noise,
+        Self::SuperSaw,
+        Self::HardSyncAcid,
+    ];
+
+    /// Returns `true` for the three starter oscillators unlocked from the beginning of Act I.
+    pub const fn is_starter(&self) -> bool {
+        matches!(self, Self::Sine | Self::Sawtooth | Self::Square)
+    }
+
+    /// Display name for Studio Workbench oscillator selectors and unlock notifications.
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Sine => "Sine",
+            Self::Sawtooth => "Sawtooth",
+            Self::Square => "Square",
+            Self::TriangleSub => "Triangle Sub",
+            Self::PwmSquare => "PWM Square",
+            Self::Noise => "White/Pink Noise",
+            Self::SuperSaw => "Dual SuperSaw",
+            Self::HardSyncAcid => "Hard-Sync Acid",
+        }
+    }
+
+    /// Instantiates a balanced default `Waveform` for this oscillator type.
+    pub const fn default_waveform(&self) -> Waveform {
+        match self {
+            Self::Sine => Waveform::Sine,
+            Self::Sawtooth => Waveform::Sawtooth,
+            Self::Square => Waveform::Square { pulse_width: 0.5 },
+            Self::TriangleSub => Waveform::TriangleSub,
+            Self::PwmSquare => Waveform::PwmSquare { pulse_width: 0.35 },
+            Self::Noise => Waveform::Noise,
+            Self::SuperSaw => Waveform::SuperSaw { spread_cents: 18.0 },
+            Self::HardSyncAcid => Waveform::HardSyncAcid { sync_ratio: 2.5 },
+        }
+    }
+
+    /// Concise combat/physics identity of this oscillator in KRAFTWERK.
+    pub const fn combat_role_desc(&self) -> &'static str {
+        match self {
+            Self::Sine => "Smooth radial shockwaves & high knockback",
+            Self::Sawtooth => "Razor-sharp directional slashes & armor bleed",
+            Self::Square => "Wide structural barrier beams & shield crushing",
+            Self::TriangleSub => "Warm sub-octave weight with tight poise stagger",
+            Self::PwmSquare => "LFO-swept variable-width beam & barrier suppression",
+            Self::Noise => "Wide-angle static scatter & Gate threshold disruption",
+            Self::SuperSaw => "Multi-detuned chorus fan with wide slash spread",
+            Self::HardSyncAcid => "Aggressive harmonic sync tear & high armor shred",
+        }
+    }
 }
 
 /// Generative arpeggiator pitch traversal mode.
@@ -96,6 +192,241 @@ pub struct EuclideanConfig {
     pub rotation: u8,
 }
 
+/// Single 16th-note step inside a 4-beat × 2-octave Dark Scale Piano Roll.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PianoRollStep {
+    /// Scale degree (`0..=15`) spanning 2 octaves in the active Dark Scale; `None` = rest.
+    pub degree: Option<u8>,
+    /// Emphasized hit (crit / shield-crack / filter bark).
+    pub accent: bool,
+    /// Continuous pitch slide into the next active note (connected Bézier ribbon).
+    pub slide: bool,
+}
+
+/// 4-Beat × 16-Step (`16` steps spanning `2` octaves) Dark Scale arpeggiator pattern.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct PianoRollPattern {
+    pub steps: [PianoRollStep; 16],
+}
+
+impl Default for PianoRollPattern {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl PianoRollPattern {
+    /// Empty 16-step rest pattern.
+    pub fn empty() -> Self {
+        Self {
+            steps: [PianoRollStep::default(); 16],
+        }
+    }
+
+    /// Clears every step back to a rest without accent or slide.
+    pub fn clear(&mut self) {
+        self.steps = [PianoRollStep::default(); 16];
+    }
+
+    /// Quantizes step `step_idx` (`0..16`) onto `scale` from `root_midi + octave_offset`.
+    pub fn quantize_step(
+        &self,
+        scale: DarkScale,
+        root_midi: u8,
+        octave_offset: i8,
+        step_idx: usize,
+    ) -> Option<u8> {
+        let step = self.steps.get(step_idx % 16)?;
+        let deg = step.degree?.min(15);
+        Some(scale.quantize_degree(root_midi, i32::from(deg), octave_offset))
+    }
+
+    /// Builds a slot-appropriate 4-beat × 2-octave starter Piano Roll.
+    pub fn default_for_slot(slot: SlotType) -> Self {
+        match slot {
+            SlotType::SubBass => Self::from_degrees(
+                [
+                    Some(0),
+                    None,
+                    None,
+                    Some(0),
+                    None,
+                    None,
+                    Some(5),
+                    None,
+                    Some(0),
+                    None,
+                    Some(2),
+                    None,
+                    Some(4),
+                    None,
+                    Some(1),
+                    None,
+                ],
+                0b1001_0010_1000_0000,
+                0b0000_0000_0010_0010,
+            ),
+            SlotType::LeadArp => Self::acid_303_pattern(),
+            SlotType::PadTexture => Self::from_degrees(
+                [
+                    Some(0),
+                    None,
+                    None,
+                    None,
+                    Some(3),
+                    None,
+                    None,
+                    None,
+                    Some(5),
+                    None,
+                    None,
+                    None,
+                    Some(7),
+                    None,
+                    None,
+                    None,
+                ],
+                0b1000_0000_1000_0000,
+                0b1110_0000_1110_0000,
+            ),
+            SlotType::PercTrigger => Self::from_degrees(
+                [
+                    Some(5),
+                    None,
+                    None,
+                    None,
+                    Some(7),
+                    None,
+                    None,
+                    None,
+                    Some(5),
+                    None,
+                    None,
+                    None,
+                    Some(9),
+                    None,
+                    None,
+                    None,
+                ],
+                0b1000_1000_1000_1000,
+                0,
+            ),
+        }
+    }
+
+    /// Classic Berlin 303 acid arpeggio spanning 2 Hirajoshi octaves (`0..=9`).
+    pub fn acid_303_pattern() -> Self {
+        Self::from_degrees(
+            [
+                Some(0),
+                Some(5),
+                None,
+                Some(3),
+                Some(7),
+                None,
+                Some(9),
+                Some(5),
+                Some(0),
+                Some(4),
+                None,
+                Some(7),
+                Some(9),
+                Some(8),
+                Some(5),
+                Some(3),
+            ],
+            0b1000_1001_0010_0100,
+            0b0100_0010_0000_1100,
+        )
+    }
+
+    /// Generates a 16-step Piano Roll from Euclidean pulse density, Arp traversal, and MSB-first masks.
+    pub fn from_euclidean_arp(
+        pulses: u8,
+        rotation: u8,
+        mode: ArpMode,
+        accent_mask: u16,
+        slide_mask: u16,
+    ) -> Self {
+        let mut pat = Self::empty();
+        if pulses == 0 {
+            return pat;
+        }
+
+        let k = (pulses as usize).min(16);
+        let rot = (rotation as usize) % 16;
+        let mut active = [false; 16];
+        for (i, slot) in active.iter_mut().enumerate() {
+            // Evenly spaced Bjorklund-equivalent Euclidean placement across 16 steps.
+            let prev = ((i + 16 - rot) % 16) * k / 16;
+            let curr = (((i + 16 - rot) % 16) + 1) * k / 16;
+            if i == rot || curr > prev {
+                *slot = true;
+            }
+        }
+        // Ensure exact pulse count when k > 0
+        if active.iter().filter(|&&on| on).count() != k {
+            active.fill(false);
+            for p in 0..k {
+                let idx = ((p * 16) / k + rot) % 16;
+                active[idx] = true;
+            }
+        }
+
+        let mut active_idx = 0usize;
+        for (step_idx, &is_on) in active.iter().enumerate() {
+            let bit = 15 - step_idx;
+            let accent = ((accent_mask >> bit) & 1) != 0;
+            let slide = ((slide_mask >> bit) & 1) != 0;
+            let degree = if is_on {
+                let deg = match mode {
+                    ArpMode::Up => ((active_idx * 2) % 10) as u8,
+                    ArpMode::Down => (9usize.saturating_sub((active_idx * 2) % 10)) as u8,
+                    ArpMode::UpDown => {
+                        const CONTOUR: [u8; 8] = [0, 3, 5, 7, 9, 7, 5, 3];
+                        CONTOUR[active_idx % CONTOUR.len()]
+                    }
+                    ArpMode::OctaveBounce => {
+                        const BOUNCE: [u8; 6] = [0, 5, 2, 7, 4, 9];
+                        BOUNCE[active_idx % BOUNCE.len()]
+                    }
+                    ArpMode::PedalRoot => {
+                        if active_idx.is_multiple_of(2) {
+                            0
+                        } else {
+                            [3, 5, 7, 9][(active_idx / 2) % 4]
+                        }
+                    }
+                };
+                active_idx += 1;
+                Some(deg.min(9))
+            } else {
+                None
+            };
+            pat.steps[step_idx] = PianoRollStep {
+                degree,
+                accent,
+                slide,
+            };
+        }
+
+        pat
+    }
+
+    fn from_degrees(degrees: [Option<u8>; 16], accent_mask: u16, slide_mask: u16) -> Self {
+        let mut steps = [PianoRollStep::default(); 16];
+        for (i, step) in steps.iter_mut().enumerate() {
+            let bit = 15 - i;
+            *step = PianoRollStep {
+                degree: degrees[i].map(|d| d.min(15)),
+                accent: ((accent_mask >> bit) & 1) != 0,
+                slide: ((slide_mask >> bit) & 1) != 0,
+            };
+        }
+        Self { steps }
+    }
+}
+
 /// Deterministic generative sequencer configuration embedded in a patch cartridge.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct SequencerConfig {
@@ -106,6 +437,28 @@ pub struct SequencerConfig {
     pub slide_mask: u16,
     pub octave_offset: i8,
     pub scale_override: Option<DarkScale>,
+    #[serde(default)]
+    pub piano_roll: Option<PianoRollPattern>,
+}
+
+impl SequencerConfig {
+    /// Returns the authored `piano_roll` if present, or synthesizes a 16-step pattern from the
+    /// Euclidean/Arp fields so legacy `.patch.ron` files integrate seamlessly.
+    pub fn effective_piano_roll(&self, slot: SlotType) -> PianoRollPattern {
+        if let Some(roll) = &self.piano_roll {
+            return roll.clone();
+        }
+        if self.euclidean.pulses == 0 {
+            return PianoRollPattern::default_for_slot(slot);
+        }
+        PianoRollPattern::from_euclidean_arp(
+            self.euclidean.pulses,
+            self.euclidean.rotation,
+            self.arp_mode,
+            self.accent_mask,
+            self.slide_mask,
+        )
+    }
 }
 
 /// Single oscillator configuration.
@@ -152,6 +505,7 @@ pub enum SynthEngine {
         filter: FilterConfig,
         envelope: EnvelopeConfig,
         lfo: LfoConfig,
+        #[serde(default)]
         fx_chain: Vec<FxNode>,
     },
 }
@@ -272,6 +626,245 @@ impl PatchCartridge {
             .iter()
             .filter_map(|src| Self::from_ron_str(src).ok())
             .collect()
+    }
+
+    /// Clears all FX nodes (`fx_chain`) to enforce Act I's pure Base Subtractive synthesis rule.
+    pub fn strip_fx_for_act1(&mut self) {
+        match &mut self.engine {
+            SynthEngine::Subtractive { fx_chain, .. } => {
+                fx_chain.clear();
+            }
+        }
+    }
+
+    /// Returns the 4-slot Act I Base Subtractive starter rack (zero FX, starter waveforms only,
+    /// and 4-beat × 2-octave `PianoRollPattern`s).
+    pub fn starter_act1_base_rack() -> [PatchCartridge; 4] {
+        let sub = PatchCartridge {
+            patch_name: "Act1_Neukoelln_Sub".to_string(),
+            author: "Aoi_T".to_string(),
+            description: "Act I Slot 1 Base Sub. Clean 50Hz sine-square breaker with zero FX.".to_string(),
+            slot_type: SlotType::SubBass,
+            sequencer: SequencerConfig {
+                euclidean: EuclideanConfig {
+                    pulses: 4,
+                    steps: 16,
+                    rotation: 0,
+                },
+                arp_mode: ArpMode::PedalRoot,
+                turing_mutate: 0.0,
+                accent_mask: 0b1001_0010_1000_0000,
+                slide_mask: 0b0000_0000_0010_0010,
+                octave_offset: -2,
+                scale_override: None,
+                piano_roll: Some(PianoRollPattern::default_for_slot(SlotType::SubBass)),
+            },
+            engine: SynthEngine::Subtractive {
+                osc1: OscConfig {
+                    waveform: Waveform::Sine,
+                    detune_cents: 0.0,
+                    phase_reset: true,
+                    mix: 1.0,
+                },
+                osc2: OscConfig {
+                    waveform: Waveform::Square { pulse_width: 0.5 },
+                    detune_cents: -3.0,
+                    phase_reset: true,
+                    mix: 0.28,
+                },
+                filter: FilterConfig {
+                    cutoff_hz: 340.0,
+                    resonance_q: 0.35,
+                    key_tracking: 0.25,
+                },
+                envelope: EnvelopeConfig {
+                    attack_ms: 12.0,
+                    decay_ms: 240.0,
+                    sustain_level: 0.35,
+                    release_ms: 85.0,
+                },
+                lfo: LfoConfig {
+                    rate_hz: 2.0,
+                    depth: 0.12,
+                    target: LfoTarget::FilterCutoff,
+                },
+                fx_chain: Vec::new(),
+            },
+            visual_palette: VisualPalette {
+                stroke: "#00F5D4".to_string(),
+                emissive: "#0099AA".to_string(),
+            },
+        };
+
+        let lead = PatchCartridge {
+            patch_name: "Act1_Hirajoshi_Saw".to_string(),
+            author: "Aoi_T".to_string(),
+            description: "Act I Slot 2 Base Lead. Dual saw/square 2-octave slicer with zero FX.".to_string(),
+            slot_type: SlotType::LeadArp,
+            sequencer: SequencerConfig {
+                euclidean: EuclideanConfig {
+                    pulses: 8,
+                    steps: 16,
+                    rotation: 0,
+                },
+                arp_mode: ArpMode::UpDown,
+                turing_mutate: 0.08,
+                accent_mask: 0b1000_1001_0010_0100,
+                slide_mask: 0b0100_0010_0000_1100,
+                octave_offset: 0,
+                scale_override: None,
+                piano_roll: Some(PianoRollPattern::default_for_slot(SlotType::LeadArp)),
+            },
+            engine: SynthEngine::Subtractive {
+                osc1: OscConfig {
+                    waveform: Waveform::Sawtooth,
+                    detune_cents: -5.0,
+                    phase_reset: true,
+                    mix: 1.0,
+                },
+                osc2: OscConfig {
+                    waveform: Waveform::Square { pulse_width: 0.38 },
+                    detune_cents: 5.0,
+                    phase_reset: false,
+                    mix: 0.42,
+                },
+                filter: FilterConfig {
+                    cutoff_hz: 1900.0,
+                    resonance_q: 0.62,
+                    key_tracking: 0.55,
+                },
+                envelope: EnvelopeConfig {
+                    attack_ms: 3.0,
+                    decay_ms: 175.0,
+                    sustain_level: 0.25,
+                    release_ms: 60.0,
+                },
+                lfo: LfoConfig {
+                    rate_hz: 4.1,
+                    depth: 0.16,
+                    target: LfoTarget::FilterCutoff,
+                },
+                fx_chain: Vec::new(),
+            },
+            visual_palette: VisualPalette {
+                stroke: "#00F5D4".to_string(),
+                emissive: "#FF2A85".to_string(),
+            },
+        };
+
+        let pad = PatchCartridge {
+            patch_name: "Act1_Rain_Glass_Pad".to_string(),
+            author: "Aoi_T".to_string(),
+            description: "Act I Slot 3 Base Pad. Warm sine-saw harmonic field with zero FX.".to_string(),
+            slot_type: SlotType::PadTexture,
+            sequencer: SequencerConfig {
+                euclidean: EuclideanConfig {
+                    pulses: 4,
+                    steps: 16,
+                    rotation: 0,
+                },
+                arp_mode: ArpMode::Up,
+                turing_mutate: 0.0,
+                accent_mask: 0b1000_0000_1000_0000,
+                slide_mask: 0b1110_0000_1110_0000,
+                octave_offset: 0,
+                scale_override: None,
+                piano_roll: Some(PianoRollPattern::default_for_slot(SlotType::PadTexture)),
+            },
+            engine: SynthEngine::Subtractive {
+                osc1: OscConfig {
+                    waveform: Waveform::Sine,
+                    detune_cents: -8.0,
+                    phase_reset: false,
+                    mix: 1.0,
+                },
+                osc2: OscConfig {
+                    waveform: Waveform::Sawtooth,
+                    detune_cents: 8.0,
+                    phase_reset: false,
+                    mix: 0.35,
+                },
+                filter: FilterConfig {
+                    cutoff_hz: 960.0,
+                    resonance_q: 0.38,
+                    key_tracking: 0.3,
+                },
+                envelope: EnvelopeConfig {
+                    attack_ms: 130.0,
+                    decay_ms: 460.0,
+                    sustain_level: 0.72,
+                    release_ms: 340.0,
+                },
+                lfo: LfoConfig {
+                    rate_hz: 0.9,
+                    depth: 0.35,
+                    target: LfoTarget::FilterCutoff,
+                },
+                fx_chain: Vec::new(),
+            },
+            visual_palette: VisualPalette {
+                stroke: "#4B3F82".to_string(),
+                emissive: "#00F5D4".to_string(),
+            },
+        };
+
+        let perc = PatchCartridge {
+            patch_name: "Act1_Transient_Square_Parry".to_string(),
+            author: "Aoi_T".to_string(),
+            description: "Act I Slot 4 Base Parry. Snappy narrow-pulse transient with zero FX.".to_string(),
+            slot_type: SlotType::PercTrigger,
+            sequencer: SequencerConfig {
+                euclidean: EuclideanConfig {
+                    pulses: 4,
+                    steps: 16,
+                    rotation: 0,
+                },
+                arp_mode: ArpMode::PedalRoot,
+                turing_mutate: 0.0,
+                accent_mask: 0b1000_1000_1000_1000,
+                slide_mask: 0,
+                octave_offset: 1,
+                scale_override: None,
+                piano_roll: Some(PianoRollPattern::default_for_slot(SlotType::PercTrigger)),
+            },
+            engine: SynthEngine::Subtractive {
+                osc1: OscConfig {
+                    waveform: Waveform::Square { pulse_width: 0.12 },
+                    detune_cents: 0.0,
+                    phase_reset: true,
+                    mix: 1.0,
+                },
+                osc2: OscConfig {
+                    waveform: Waveform::Sine,
+                    detune_cents: 7.0,
+                    phase_reset: true,
+                    mix: 0.55,
+                },
+                filter: FilterConfig {
+                    cutoff_hz: 3900.0,
+                    resonance_q: 0.7,
+                    key_tracking: 0.15,
+                },
+                envelope: EnvelopeConfig {
+                    attack_ms: 1.0,
+                    decay_ms: 45.0,
+                    sustain_level: 0.0,
+                    release_ms: 20.0,
+                },
+                lfo: LfoConfig {
+                    rate_hz: 0.0,
+                    depth: 0.0,
+                    target: LfoTarget::FilterCutoff,
+                },
+                fx_chain: Vec::new(),
+            },
+            visual_palette: VisualPalette {
+                stroke: "#FF2A85".to_string(),
+                emissive: "#00F5D4".to_string(),
+            },
+        };
+
+        [sub, lead, pad, perc]
     }
 }
 

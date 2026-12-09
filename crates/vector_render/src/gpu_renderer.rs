@@ -103,6 +103,7 @@ impl HeadlessGpu {
 pub struct VectorGpuRenderer {
     vello_renderer: vello::Renderer,
     bloom: BloomPipeline,
+    bloom_intensity: f32,
     width: u32,
     height: u32,
     base_tex: wgpu::Texture,
@@ -139,6 +140,7 @@ impl VectorGpuRenderer {
         Ok(Self {
             vello_renderer,
             bloom,
+            bloom_intensity: 1.0,
             width: w,
             height: h,
             base_tex,
@@ -165,12 +167,30 @@ impl VectorGpuRenderer {
             self.base_view = base_view;
             self.emissive_tex = emissive_tex;
             self.emissive_view = emissive_view;
+            self.bloom.invalidate_bind_groups();
         }
         self.bloom
             .resize(device, queue, w, h, &self.base_view, &self.emissive_view);
     }
 
-    /// Renders `base_scene` + bloomed `emissive_scene` onto any `target_view` (swapchain or offscreen).
+    /// Configures the bloom composite intensity (`0.0..=1.5`, default `1.0`).
+    #[inline]
+    pub fn set_bloom_intensity(&mut self, intensity: f32) {
+        self.bloom_intensity = if intensity.is_finite() {
+            intensity.clamp(0.0, 1.5)
+        } else {
+            1.0
+        };
+    }
+
+    /// Returns the currently configured bloom composite intensity (`0.0..=1.5`).
+    #[inline]
+    pub fn bloom_intensity(&self) -> f32 {
+        self.bloom_intensity
+    }
+
+    /// Renders `base_scene` + bloomed `emissive_scene` onto any `target_view` using
+    /// the configured `bloom_intensity`.
     #[allow(clippy::too_many_arguments)]
     pub fn render_to_view(
         &mut self,
@@ -183,9 +203,39 @@ impl VectorGpuRenderer {
         base_scene: &vello::Scene,
         emissive_scene: &vello::Scene,
     ) -> Result<(), RenderError> {
+        self.render_to_view_with_bloom(
+            device,
+            queue,
+            target_view,
+            target_format,
+            width,
+            height,
+            base_scene,
+            emissive_scene,
+            self.bloom_intensity,
+        )
+    }
+
+    /// Renders `base_scene` + bloomed `emissive_scene` onto any `target_view` (swapchain or offscreen)
+    /// with an explicit `bloom_intensity` (`0.0..=1.5`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_to_view_with_bloom(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target_view: &wgpu::TextureView,
+        target_format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        base_scene: &vello::Scene,
+        emissive_scene: &vello::Scene,
+        bloom_intensity: f32,
+    ) -> Result<(), RenderError> {
         let w = width.max(1);
         let h = height.max(1);
+        self.set_bloom_intensity(bloom_intensity);
         self.ensure_size(device, queue, w, h);
+        self.bloom.set_bloom_intensity(queue, self.bloom_intensity);
 
         // 1. Render base scene at full resolution
         self.vello_renderer.render_to_texture(
@@ -286,8 +336,35 @@ impl VectorGpuRenderer {
         emissive_scene: &vello::Scene,
         out_path: &Path,
     ) -> Result<(), RenderError> {
+        self.render_offscreen_png_with_bloom(
+            device,
+            queue,
+            width,
+            height,
+            base_scene,
+            emissive_scene,
+            self.bloom_intensity,
+            out_path,
+        )
+    }
+
+    /// Renders `base_scene` + bloomed `emissive_scene` offscreen with an explicit `bloom_intensity`
+    /// and writes an RGBA8 PNG file.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_offscreen_png_with_bloom(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        width: u32,
+        height: u32,
+        base_scene: &vello::Scene,
+        emissive_scene: &vello::Scene,
+        bloom_intensity: f32,
+        out_path: &Path,
+    ) -> Result<(), RenderError> {
         let w = width.max(1);
         let h = height.max(1);
+        self.set_bloom_intensity(bloom_intensity);
         self.render_offscreen_frame(device, queue, w, h, base_scene, emissive_scene)?;
 
         let (_, _, tex, _) = self.offscreen_tex.as_ref().expect("offscreen target exists");

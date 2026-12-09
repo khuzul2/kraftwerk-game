@@ -83,6 +83,9 @@ Evaluated as closed-contour offset paths / analytical strokes with velocity-scal
 | 09 | **Boss Concept Sheet: The Eviction Transformer** | 2:1 Isometric Act I Boss Sheet | `assets/concept_refs/09_BossRef_Eviction_Transformer.jpg` | Industrial transformer-golem with oil-cooled radiator shoulders, 3 ceramic insulator spires, hinged chest subwoofer, Phase 2 shield, Phase 3 arc discharge. |
 | 10 | **Environment Reference: Act I Neukölln WG Studio Hub** | 2:1 Isometric Hub Cutaway | `assets/concept_refs/10_EnvRef_Act1_Neukoelln_WG_Studio_Hub_25D.jpg` | Altbau room with rainy window, radiator, Synth Workbench + oscilloscope + amber lamp cone, red eviction notice, and holographic cyan Soundcheck Target Dummy. |
 | 11 | **Animation Reference: Aoi Combat Keyframes** | 2:1 Isometric Motion Key Sheet | `assets/concept_refs/11_AnimRef_Aoi_Combat_Keyframes.jpg` | 6 canonical combat/movement keyframes: Idle, Run Stride, Tempo Dash, Lead Sawtooth Slash, Sub Ground Slam, and Perc Trigger Parry. |
+| 12 | **Enemy Model Sheet: Act I Expansion Trio** | 2:1 Isometric Enemy Sheet | `assets/concept_refs/12_EnemyRef_HiPass_Feedback_PhaseLinker.jpg` | Hi-Pass Drone (cyan-fin tweeter skimmer), Feedback Swarmer (copper-coil micro-spider w/ magenta needles), Phase Linker (brutalist prism relay tower). |
+| 13 | **Mid-Boss Concept Sheet: The Radiator Warden** | 2:1 Isometric Stage 4 Mid-Boss | `assets/concept_refs/13_BossRef_Radiator_Warden_MidBoss.jpg` | Altbau iron furnace boiler construct with pipe-organ stacks, cast-iron radiator shoulders, glowing amber grate core, and Phase 2 overpressure vents. |
+| 14 | **Environment Reference: Stage 3 Hinterhof & Stage 5 U8 Tunnel** | 2:1 Isometric Biome Sheet | `assets/concept_refs/14_EnvRef_Act1_UBahn_Underpass_Hinterhof_25D.jpg` | Split 2-panel reference for Altbau Hinterhof Courtyard (brick arches, fire escapes, Voltage Pylon) and Berlin U8 U-Bahn Tunnel (yellow/teal tiles, steel I-beams, magenta third rail). |
 
 ---
 

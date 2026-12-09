@@ -1,8 +1,8 @@
-//! Bridge translating deterministic `engine_core::AudioCommand` events into
-//! allocation-free, `Copy` `synth_dsp::DspMessage` commands.
+//! Bridge translating deterministic `engine_core::AudioCommand` events and user settings
+//! into allocation-free, `Copy` `synth_dsp::DspMessage` commands.
 
 use engine_core::{AudioCommand, GameWorld, SfxKind};
-use game_data::Act1ZoneId;
+use game_data::{Act1ZoneId, GameSettings, RainDensity};
 use synth_dsp::{AudioHandle, DspMessage, DspSfx, SlotSynthParams};
 
 /// Converts an `engine_core::SfxKind` into a `synth_dsp::DspSfx`.
@@ -18,6 +18,11 @@ pub fn sfx_to_dsp(kind: SfxKind) -> DspSfx {
         SfxKind::DropOverload => DspSfx::DropOverload,
         SfxKind::PickupCartridge => DspSfx::PickupCartridge,
         SfxKind::ZoneClear => DspSfx::ZoneClear,
+        SfxKind::PylonEmp => DspSfx::PylonEmp,
+        SfxKind::CrateBreak => DspSfx::CrateBreak,
+        SfxKind::UpgradeBuy => DspSfx::UpgradeBuy,
+        SfxKind::RankFanfare => DspSfx::RankFanfare,
+        SfxKind::MidBossPhase => DspSfx::MidBossPhase,
     }
 }
 
@@ -47,6 +52,13 @@ pub fn command_to_dsp_message(cmd: &AudioCommand) -> Option<DspMessage> {
                 gate_secs: *gate_secs,
             })
         }
+        AudioCommand::TriggerDrum {
+            instrument,
+            velocity,
+        } => Some(DspMessage::TriggerDrum {
+            instrument: *instrument,
+            velocity: *velocity,
+        }),
         AudioCommand::UpdatePatch { slot, patch } => {
             if *slot >= 4 {
                 return None;
@@ -76,6 +88,11 @@ pub fn command_to_dsp_message(cmd: &AudioCommand) -> Option<DspMessage> {
             beat_in_bar: *beat_in_bar,
             is_half_time: *is_half_time,
         }),
+        AudioCommand::SetPauseMuffle(muffled) => Some(DspMessage::SetPauseMuffle(*muffled)),
+        AudioCommand::SetAmbience { active, rain_level } => Some(DspMessage::SetAmbience {
+            active: *active,
+            rain_level: *rain_level,
+        }),
         AudioCommand::SfxEvent(kind) => Some(DspMessage::Sfx(sfx_to_dsp(*kind))),
     }
 }
@@ -93,10 +110,15 @@ pub fn dispatch_audio_commands(commands: &[AudioCommand], audio: &mut AudioHandl
 #[inline]
 pub fn zone_music_intensity(zone: Act1ZoneId) -> f32 {
     match zone {
-        Act1ZoneId::EvictionTransformerBoss => 1.0,
-        Act1ZoneId::TransformerYardRun2 => 0.8,
-        Act1ZoneId::SpaetiAlleyRun1 => 0.65,
-        _ => 0.35,
+        Act1ZoneId::NeukoellnWgStudio | Act1ZoneId::Act1Victory => 0.25,
+        Act1ZoneId::Stage1SpaetiRain => 0.55,
+        Act1ZoneId::Stage2BackAlley => 0.65,
+        Act1ZoneId::Stage3AltbauHinterhof => 0.72,
+        Act1ZoneId::Stage4BoilerMidBoss => 0.88,
+        Act1ZoneId::Stage5UBahnTunnel => 0.78,
+        Act1ZoneId::Stage6RelayPerimeter => 0.85,
+        Act1ZoneId::Stage7SwitchyardGauntlet => 0.92,
+        Act1ZoneId::Stage8SubstationBoss | Act1ZoneId::BSideKottiUnderground => 1.0,
     }
 }
 
@@ -118,4 +140,37 @@ pub fn sync_rack_to_audio(world: &GameWorld, audio: &mut AudioHandle) {
         intensity: zone_music_intensity(zone),
         half_time: world.clock().is_half_time(),
     });
+}
+
+/// Returns `true` for rainy outdoor / studio-window zones where Berlin rain ambience is audible.
+#[inline]
+pub fn zone_has_rain_ambience(zone: Act1ZoneId) -> bool {
+    matches!(
+        zone,
+        Act1ZoneId::NeukoellnWgStudio
+            | Act1ZoneId::Stage1SpaetiRain
+            | Act1ZoneId::Stage2BackAlley
+            | Act1ZoneId::Stage3AltbauHinterhof
+    )
+}
+
+/// Synchronizes 4-bus mixer volumes and zone-gated Berlin rain ambience smoothly into `synth_dsp`.
+pub fn sync_settings_to_audio(settings: &GameSettings, zone: Act1ZoneId, audio: &mut AudioHandle) {
+    let _ = audio.send(DspMessage::SetMixVolumes {
+        master: settings.master_vol,
+        synth: settings.synth_vol,
+        music: settings.music_vol,
+        sfx: settings.sfx_vol,
+    });
+    let active = zone_has_rain_ambience(zone);
+    let rain_level = if active {
+        match settings.rain_density {
+            RainDensity::Low => 0.35,
+            RainDensity::Medium => 0.65,
+            RainDensity::High => 1.0,
+        }
+    } else {
+        0.0
+    };
+    let _ = audio.send(DspMessage::SetAmbience { active, rain_level });
 }
