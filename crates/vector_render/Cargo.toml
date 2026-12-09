@@ -1,0 +1,22 @@
+[package]
+name = "vector_render"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+game_data.workspace = true
+engine_core.workspace = true
+synth_dsp.workspace = true
+anim_rig.workspace = true
+wgpu.workspace = true
+vello.workspace = true
+vello_svg.workspace = true
+usvg.workspace = true
+kurbo.workspace = true
+peniko.workspace = true
+glam.workspace = true
+rayon.workspace = true
+png.workspace = true
+pollster.workspace = true
+bytemuck.workspace = true
+log.workspace = true

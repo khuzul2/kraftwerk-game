@@ -1,0 +1,31 @@
+(
+    patch_name: "Spaeti_Overdrive_Breaker",
+    author: "Lukas_XBerg",
+    description: "Heavy square-wave overdrive breaker forged to shatter Sub-Golem shields at high Voice Heat cost.",
+    slot_type: SubBass,
+    sequencer: (
+        euclidean: ( pulses: 4, steps: 16, rotation: 0 ),
+        arp_mode: PedalRoot,
+        turing_mutate: 0.1,
+        accent_mask: 0b1000_1000_1000_1000,
+        slide_mask:  0b0000_0100_0000_0100,
+        octave_offset: -2,
+        scale_override: None,
+    ),
+    engine: Subtractive(
+        osc1: ( waveform: Square(pulse_width: 0.42), detune_cents: -4.0, phase_reset: true ),
+        osc2: ( waveform: Square(pulse_width: 0.58), detune_cents: 4.0, phase_reset: true, mix: 0.55 ),
+        filter: (
+            cutoff_hz: 580.0,
+            resonance_q: 0.58,
+            key_tracking: 0.25,
+        ),
+        envelope: ( attack_ms: 28.0, decay_ms: 220.0, sustain_level: 0.4, release_ms: 70.0 ),
+        lfo: ( rate_hz: 1.5, depth: 0.22, target: PulseWidth ),
+        fx_chain: [
+            DiodeClipper(drive_db: 16.0),
+            Bitcrusher(bits: 6.0, rate_div: 3.0),
+        ],
+    ),
+    visual_palette: ( stroke: "#FF9E2C", emissive: "#FF2A85" ),
+)

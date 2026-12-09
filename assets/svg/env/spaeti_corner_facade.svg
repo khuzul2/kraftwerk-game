@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-260 -320 520 420">
+  <defs>
+    <linearGradient id="streetLampCone" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FF9E2C" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#FF9E2C" stop-opacity="0.0"/>
+    </linearGradient>
+    <linearGradient id="cyanNeonSpill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#00F5D4" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#00F5D4" stop-opacity="0.0"/>
+    </linearGradient>
+    <linearGradient id="magentaNeonSpill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FF2A85" stop-opacity="0.5"/>
+      <stop offset="100%" stop-color="#FF2A85" stop-opacity="0.0"/>
+    </linearGradient>
+  </defs>
+  <!-- 2:1 Isometric Neukoelln Altbau Corner & Spaeti Storefront (Anchored to 06_EnvRef) -->
+  <!-- Building Left Facade -->
+  <polygon points="-210,-270 -20,-175 -20,35 -210,-60" fill="#2A3040" stroke="#0B0D14" stroke-width="3.2" stroke-linejoin="round"/>
+  <!-- Building Corner Chamfer -->
+  <polygon points="-20,-175 20,-175 20,35 -20,35" fill="#222838" stroke="#0B0D14" stroke-width="3.2"/>
+  <!-- Building Right Facade (Hard Cel Shadow) -->
+  <polygon points="20,-175 210,-270 210,-60 20,35" fill="#1B202C" stroke="#0B0D14" stroke-width="3.2" stroke-linejoin="round"/>
+
+  <!-- Upper Altbau Windows & Wrought-Iron Balconies -->
+  <g stroke="#0B0D14" stroke-width="2.2">
+    <polygon points="-175,-210 -125,-185 -125,-125 -175,-150" fill="#121624"/>
+    <polygon points="-100,-172 -50,-147 -50,-87 -100,-112" fill="#121624"/>
+    <polygon points="50,-147 100,-172 100,-112 50,-87" fill="#101320"/>
+    <polygon points="125,-185 175,-210 175,-150 125,-125" fill="#101320"/>
+    <!-- Balconies -->
+    <polygon points="-182,-142 -118,-110 -118,-90 -182,-122" fill="#1D2230"/>
+    <polygon points="118,-110 182,-142 182,-122 118,-90" fill="#151926"/>
+  </g>
+
+  <!-- Glowing Spaeti Ground-Floor Windows -->
+  <polygon points="-115,-82 -26,-38 -26,22 -115,-22" fill="#00F5D4" opacity="0.72" stroke="#0B0D14" stroke-width="2.8"/>
+  <polygon points="-14,-32 14,-32 14,34 -14,34" fill="#99FFF0" stroke="#0B0D14" stroke-width="2.6"/>
+  <polygon points="26,-38 115,-82 115,-22 26,22" fill="#FF2A85" opacity="0.65" stroke="#0B0D14" stroke-width="2.8"/>
+
+  <!-- Neon Awning & Spaeti Signboard -->
+  <polygon points="-122,-94 -20,-43 20,-43 122,-94 122,-78 20,-27 -20,-27 -122,-78" fill="#141B2B" stroke="#0B0D14" stroke-width="2.8"/>
+  <polyline points="-120,-89 -20,-39 20,-39 120,-89" fill="none" stroke="#00F5D4" stroke-width="4"/>
+  <polyline points="-120,-83 -20,-33 20,-33 120,-83" fill="none" stroke="#FF2A85" stroke-width="3"/>
+
+  <!-- Neon Spill Cones on Wet Sidewalk -->
+  <polygon points="-115,-22 -26,22 -72,82 -168,34" fill="url(#cyanNeonSpill)"/>
+  <polygon points="26,22 115,-22 168,34 72,82" fill="url(#magentaNeonSpill)"/>
+
+  <!-- Sodium-Amber Streetlight & Gradient Light Cone -->
+  <line x1="-186" y1="-155" x2="-186" y2="-20" stroke="#151926" stroke-width="4.5"/>
+  <path d="M-186,-155 Q-202,-165 -218,-152" fill="none" stroke="#151926" stroke-width="4"/>
+  <ellipse cx="-218" cy="-150" rx="8" ry="3.5" fill="#FF9E2C"/>
+  <polygon points="-218,-148 -258,-22 -172,-12" fill="url(#streetLampCone)"/>
+</svg>

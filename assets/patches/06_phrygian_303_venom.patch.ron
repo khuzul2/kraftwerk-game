@@ -1,0 +1,31 @@
+(
+    patch_name: "Phrygian_303_Venom",
+    author: "VOLT-09",
+    description: "Relentless E(7,16) acid lead with screaming resonance and continuous portamento slide ribbons.",
+    slot_type: LeadArp,
+    sequencer: (
+        euclidean: ( pulses: 7, steps: 16, rotation: 2 ),
+        arp_mode: PedalRoot,
+        turing_mutate: 0.35,
+        accent_mask: 0b1010_0100_1010_0010,
+        slide_mask:  0b0101_0010_0100_1100,
+        octave_offset: 0,
+        scale_override: Some(Phrygian),
+    ),
+    engine: Subtractive(
+        osc1: ( waveform: Sawtooth, detune_cents: 0.0, phase_reset: true ),
+        osc2: ( waveform: Sawtooth, detune_cents: 11.0, phase_reset: false, mix: 0.3 ),
+        filter: (
+            cutoff_hz: 2450.0,
+            resonance_q: 0.84,
+            key_tracking: 0.65,
+        ),
+        envelope: ( attack_ms: 2.0, decay_ms: 145.0, sustain_level: 0.12, release_ms: 35.0 ),
+        lfo: ( rate_hz: 6.4, depth: 0.25, target: FilterCutoff ),
+        fx_chain: [
+            DiodeClipper(drive_db: 15.0),
+            StereoPingPongDelay(time_ms: 163.0, feedback: 0.44, mix: 0.28),
+        ],
+    ),
+    visual_palette: ( stroke: "#FF2A85", emissive: "#FF9E2C" ),
+)

@@ -1,0 +1,30 @@
+(
+    patch_name: "Berlin_Tape_Echo_Swarm",
+    author: "Mauerpark_Bootleg",
+    description: "Wide stereo tape-delay phantoms with 45% Turing mutation — built to catch teleporting Static Glitches.",
+    slot_type: LeadArp,
+    sequencer: (
+        euclidean: ( pulses: 6, steps: 16, rotation: 1 ),
+        arp_mode: OctaveBounce,
+        turing_mutate: 0.45,
+        accent_mask: 0b1001_0010_0100_1001,
+        slide_mask:  0b0010_0100_0010_0100,
+        octave_offset: 0,
+        scale_override: None,
+    ),
+    engine: Subtractive(
+        osc1: ( waveform: Sawtooth, detune_cents: -8.0, phase_reset: false ),
+        osc2: ( waveform: Noise, detune_cents: 0.0, phase_reset: false, mix: 0.18 ),
+        filter: (
+            cutoff_hz: 2900.0,
+            resonance_q: 0.52,
+            key_tracking: 0.45,
+        ),
+        envelope: ( attack_ms: 4.0, decay_ms: 130.0, sustain_level: 0.15, release_ms: 85.0 ),
+        lfo: ( rate_hz: 3.2, depth: 0.32, target: PitchCents ),
+        fx_chain: [
+            StereoPingPongDelay(time_ms: 280.0, feedback: 0.58, mix: 0.45),
+        ],
+    ),
+    visual_palette: ( stroke: "#00F5D4", emissive: "#4B3F82" ),
+)

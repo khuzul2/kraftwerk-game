@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-64 -84 128 128">
+  <!-- Enemy 3: Noise-Gate Turret (CLOSED / GATED State — anchored to 08_EnemyRef) -->
+  <g stroke="#0B0D14" stroke-width="2.8" stroke-linejoin="round">
+    <!-- Heavy Concrete Octagonal Plinth Base -->
+    <polygon points="-44,6 0,28 44,6 44,-8 0,-30 -44,-8" fill="#2A3040"/>
+    <polygon points="-44,6 0,28 0,14 -44,-8" fill="#2A3040"/>
+    <polygon points="0,28 44,6 44,-8 0,14" fill="#1B202C"/>
+    <polygon points="-44,-8 0,-30 44,-8 0,14" fill="#3A4254"/>
+    <!-- Amber Threshold Meter Bars on Base -->
+    <polygon points="-32,5 -12,15 -12,19 -32,9" fill="#FF9E2C" stroke="#0B0D14" stroke-width="1.4"/>
+    <polygon points="12,15 32,5 32,9 12,19" fill="#FF9E2C" stroke="#0B0D14" stroke-width="1.4"/>
+    <!-- Armored Closed Shutter Column -->
+    <polygon points="-28,-48 0,-62 28,-48 0,-34" fill="#464E60"/>
+    <polygon points="-28,-48 0,-34 0,4 -28,-10" fill="#2F3646"/>
+    <polygon points="0,-34 28,-48 28,-10 0,4" fill="#1B202C"/>
+    <!-- Clamped Horizontal Shutter Louvers -->
+    <line x1="-25" y1="-36" x2="-3" y2="-25" stroke="#0B0D14" stroke-width="2.2"/>
+    <line x1="-25" y1="-26" x2="-3" y2="-15" stroke="#0B0D14" stroke-width="2.2"/>
+    <line x1="-25" y1="-16" x2="-3" y2="-5" stroke="#0B0D14" stroke-width="2.2"/>
+    <line x1="3" y1="-25" x2="25" y2="-36" stroke="#0B0D14" stroke-width="2.2"/>
+    <line x1="3" y1="-15" x2="25" y2="-26" stroke="#0B0D14" stroke-width="2.2"/>
+    <line x1="3" y1="-5" x2="25" y2="-16" stroke="#0B0D14" stroke-width="2.2"/>
+    <!-- Caution Stripes -->
+    <polygon points="-24,-43 -15,-39 -15,-35 -24,-39" fill="#FF9E2C" stroke="none"/>
+    <polygon points="15,-39 24,-43 24,-39 15,-35" fill="#FF9E2C" stroke="none"/>
+  </g>
+</svg>

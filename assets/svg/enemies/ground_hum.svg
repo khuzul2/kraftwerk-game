@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-64 -84 128 128">
+  <!-- Enemy 1: Ground Hum (Hovering Cast-Iron Radiator-Transformer Drone, 2:1 Isometric) -->
+  <!-- Top Copper Inductor Coils -->
+  <g stroke="#0B0D14" stroke-width="2.5" stroke-linejoin="round">
+    <polygon points="-24,-58 -4,-68 12,-60 -8,-50" fill="#464E5E"/>
+    <polygon points="-24,-58 -8,-50 -8,-34 -24,-42" fill="#2A3040"/>
+    <polygon points="-8,-50 12,-60 12,-44 -8,-34" fill="#1B202C"/>
+    <!-- Left Coil -->
+    <rect x="-19" y="-56" width="12" height="14" rx="2" fill="#D97B29"/>
+    <line x1="-19" y1="-52" x2="-7" y2="-52" stroke="#FF9E2C" stroke-width="1.5"/>
+    <line x1="-19" y1="-48" x2="-7" y2="-48" stroke="#FF9E2C" stroke-width="1.5"/>
+    <!-- Right Coil -->
+    <polygon points="0,-64 20,-74 34,-66 14,-56" fill="#464E5E"/>
+    <rect x="6" y="-62" width="12" height="14" rx="2" fill="#B8621D"/>
+    <line x1="6" y1="-58" x2="18" y2="-58" stroke="#FF9E2C" stroke-width="1.5"/>
+    <line x1="6" y1="-54" x2="18" y2="-54" stroke="#FF9E2C" stroke-width="1.5"/>
+  </g>
+  <!-- Bottom Thruster Induction Coils -->
+  <ellipse cx="-10" cy="18" rx="10" ry="6" fill="#FF9E2C" stroke="#0B0D14" stroke-width="2.2"/>
+  <rect x="-18" y="2" width="16" height="16" fill="#D97B29" stroke="#0B0D14" stroke-width="2.2"/>
+  <ellipse cx="14" cy="12" rx="10" ry="6" fill="#FF9E2C" stroke="#0B0D14" stroke-width="2.2"/>
+  <rect x="6" y="-4" width="16" height="16" fill="#B8621D" stroke="#0B0D14" stroke-width="2.2"/>
+  <!-- Cast-Iron Radiator Ribbed Body -->
+  <g stroke="#0B0D14" stroke-width="2.6" stroke-linejoin="round">
+    <!-- Left Face -->
+    <polygon points="-34,-36 -4,-20 -4,16 -34,0" fill="#2F3646"/>
+    <!-- Right Face (Hard Shadow) -->
+    <polygon points="-4,-20 32,-38 32,-2 -4,16" fill="#1B202C"/>
+    <!-- Top Cap -->
+    <polygon points="-34,-36 2,-54 32,-38 -4,-20" fill="#424A5C"/>
+    <!-- Radiator Fin Ribs -->
+    <rect x="-29" y="-26" width="6" height="22" rx="3" fill="#1E2330" stroke="#151926" stroke-width="1.6"/>
+    <rect x="-19" y="-21" width="6" height="22" rx="3" fill="#1E2330" stroke="#151926" stroke-width="1.6"/>
+    <line x1="6" y1="-25" x2="6" y2="9" stroke="#0B0D14" stroke-width="2.4"/>
+    <line x1="16" y1="-30" x2="16" y2="4" stroke="#0B0D14" stroke-width="2.4"/>
+    <line x1="25" y1="-34" x2="25" y2="-1" stroke="#0B0D14" stroke-width="2.4"/>
+  </g>
+  <!-- Glowing Amber Voltage Core Slit -->
+  <polygon points="-14,-16 -7,-12 -7,-2 -14,-6" fill="#FF9E2C"/>
+</svg>

@@ -1,0 +1,66 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/game_data",
+    "crates/engine_core",
+    "crates/synth_dsp",
+    "crates/anim_rig",
+    "crates/vector_render",
+    "crates/app_runner",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+# Core math & ECS
+glam = { version = "0.30", features = ["serde"] }
+kurbo = "0.13.1"
+peniko = "0.6.1"
+bevy_ecs = "0.20.1"
+
+# Serialization & sharing
+serde = { version = "1.0", features = ["derive"] }
+ron = "0.12.3"
+base64 = "0.22"
+
+# Audio & DSP
+cpal = "0.18.2"
+rtrb = "0.4.1"
+triple_buffer = "9.0.1"
+rustfft = "6.4.1"
+
+# GPU Vector Rendering & UI (all unified on wgpu 30 + winit 0.30)
+wgpu = "30.0"
+vello = "0.12.1"
+vello_svg = "0.12.0"
+usvg = "0.48"
+winit = "0.30.13"
+egui = "0.38.0"
+egui-wgpu = "0.38.0"
+egui-winit = "0.38.0"
+png = "0.18.1"
+pollster = "0.4"
+bytemuck = { version = "1.21", features = ["derive"] }
+rayon = "1.10"
+
+# Peripherals & logging
+midir = "0.11.2"
+gilrs = "0.11.2"
+log = "0.4"
+env_logger = "0.11"
+
+# Internal crates
+game_data = { path = "crates/game_data" }
+engine_core = { path = "crates/engine_core" }
+synth_dsp = { path = "crates/synth_dsp" }
+anim_rig = { path = "crates/anim_rig" }
+vector_render = { path = "crates/vector_render" }
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

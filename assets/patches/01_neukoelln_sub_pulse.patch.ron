@@ -1,0 +1,30 @@
+(
+    patch_name: "Neukoelln_Sub_Pulse",
+    author: "Aoi_T",
+    description: "Starter Slot 1. Deep sinusoidal 50Hz sub-bass shockwave locked to a hypnotic tresillo groove.",
+    slot_type: SubBass,
+    sequencer: (
+        euclidean: ( pulses: 3, steps: 8, rotation: 0 ),
+        arp_mode: PedalRoot,
+        turing_mutate: 0.05,
+        accent_mask: 0b1001_0010_1001_0010,
+        slide_mask:  0b0000_0000_0000_0000,
+        octave_offset: -2,
+        scale_override: None,
+    ),
+    engine: Subtractive(
+        osc1: ( waveform: Sine, detune_cents: 0.0, phase_reset: true ),
+        osc2: ( waveform: Square(pulse_width: 0.5), detune_cents: -3.0, phase_reset: true, mix: 0.22 ),
+        filter: (
+            cutoff_hz: 320.0,
+            resonance_q: 0.35,
+            key_tracking: 0.2,
+        ),
+        envelope: ( attack_ms: 14.0, decay_ms: 260.0, sustain_level: 0.35, release_ms: 90.0 ),
+        lfo: ( rate_hz: 2.13, depth: 0.15, target: FilterCutoff ),
+        fx_chain: [
+            DiodeClipper(drive_db: 4.0),
+        ],
+    ),
+    visual_palette: ( stroke: "#00F5D4", emissive: "#0099AA" ),
+)

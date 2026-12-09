@@ -1,0 +1,30 @@
+(
+    patch_name: "Transient_Rim_Parry",
+    author: "Aoi_T",
+    description: "Starter Slot 4. Ultra-sharp 1ms impulse deflecting telegraphed enemy beats and venting Voice Heat.",
+    slot_type: PercTrigger,
+    sequencer: (
+        euclidean: ( pulses: 1, steps: 4, rotation: 0 ),
+        arp_mode: PedalRoot,
+        turing_mutate: 0.0,
+        accent_mask: 0b1111_1111_1111_1111,
+        slide_mask:  0b0000_0000_0000_0000,
+        octave_offset: 1,
+        scale_override: None,
+    ),
+    engine: Subtractive(
+        osc1: ( waveform: Noise, detune_cents: 0.0, phase_reset: true ),
+        osc2: ( waveform: Square(pulse_width: 0.15), detune_cents: 0.0, phase_reset: true, mix: 0.65 ),
+        filter: (
+            cutoff_hz: 4200.0,
+            resonance_q: 0.75,
+            key_tracking: 0.1,
+        ),
+        envelope: ( attack_ms: 1.0, decay_ms: 42.0, sustain_level: 0.0, release_ms: 18.0 ),
+        lfo: ( rate_hz: 0.0, depth: 0.0, target: FilterCutoff ),
+        fx_chain: [
+            DiodeClipper(drive_db: 12.0),
+        ],
+    ),
+    visual_palette: ( stroke: "#FF2A85", emissive: "#00F5D4" ),
+)

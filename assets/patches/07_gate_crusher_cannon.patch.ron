@@ -1,0 +1,30 @@
+(
+    patch_name: "Gate_Crusher_Cannon",
+    author: "Neukoelln_DIY",
+    description: "Slow 165ms Attack charge delivering massive threshold-breaking shockwaves built to crack Noise-Gate Turrets.",
+    slot_type: SubBass,
+    sequencer: (
+        euclidean: ( pulses: 2, steps: 8, rotation: 0 ),
+        arp_mode: Down,
+        turing_mutate: 0.0,
+        accent_mask: 0b1000_0000_1000_0000,
+        slide_mask:  0b0000_0000_0000_0000,
+        octave_offset: -2,
+        scale_override: None,
+    ),
+    engine: Subtractive(
+        osc1: ( waveform: Sawtooth, detune_cents: -5.0, phase_reset: true ),
+        osc2: ( waveform: Sine, detune_cents: 0.0, phase_reset: true, mix: 0.7 ),
+        filter: (
+            cutoff_hz: 720.0,
+            resonance_q: 0.72,
+            key_tracking: 0.15,
+        ),
+        envelope: ( attack_ms: 165.0, decay_ms: 340.0, sustain_level: 0.25, release_ms: 110.0 ),
+        lfo: ( rate_hz: 1.0, depth: 0.1, target: FilterCutoff ),
+        fx_chain: [
+            DiodeClipper(drive_db: 13.5),
+        ],
+    ),
+    visual_palette: ( stroke: "#FF9E2C", emissive: "#00F5D4" ),
+)

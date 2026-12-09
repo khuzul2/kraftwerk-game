@@ -1,0 +1,12 @@
+[package]
+name = "synth_dsp"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+game_data.workspace = true
+cpal.workspace = true
+rtrb.workspace = true
+triple_buffer.workspace = true
+rustfft.workspace = true
+log.workspace = true

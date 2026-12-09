@@ -37,7 +37,43 @@ kraftwerk_game/
         └── kraftwerk-studio/        # Typed subagents: concept-artist, game-designer, workhorse, advisor
 ```
 
-*(Rust Cargo workspace crates to be scaffolded in Milestone 1: `crates/engine_core`, `crates/synth_dsp`, `crates/vector_render`, `crates/anim_rig`, `crates/game_data`, `crates/app_runner`.)*
+*(Rust Cargo workspace crates: `crates/game_data`, `crates/engine_core`, `crates/synth_dsp`, `crates/anim_rig`, `crates/vector_render`, `crates/app_runner`.)*
+
+---
+
+## Quick Start — Play Act I
+
+```powershell
+# Launch playable Act I (Release build, recommended for locked 120 FPS)
+cargo run -p app_runner --release
+
+# Or run the pre-built release executable directly:
+.\target\x86_64-pc-windows-gnullvm\release\app_runner.exe
+
+# Run full workspace test suite (29 tests: determinism, zero-alloc DSP, IK/Verlet, SVG/projection, Act I progression)
+cargo test --workspace
+
+# Run 4K / 120 FPS GPU vector + bloom stress benchmark
+cargo run -p vector_render --release --bin perf_bench -- --res 3840x2160 --paths 5000 --frames 60
+
+# Render headless asset or animation contact-sheet PNG previews
+cargo run -p vector_render --bin asset_preview -- --asset combat_scene --width 1280 --height 720 --out preview.png
+cargo run -p vector_render --bin asset_preview -- --asset aoi --anim run --frames 12 --out anim_strip.png
+
+# Run automated Act I smoke test (outputs live composited gameplay + HUD screenshot)
+cargo run -p app_runner -- --smoke-test --out target/previews/live_act1_smoke.png
+```
+
+### Controls (Keyboard + Mouse / Gamepad / Hardware USB-DIN MIDI)
+- **`WASD` / Arrows / Left Stick:** Move (screen-aligned 2:1 isometric)
+- **Mouse / Right Stick:** Aim on isometric ground plane
+- **`LMB` / `2` / `J`:** Slot 2 — `LEAD / ARP` (Euclidean + Turing + TB-303 slide slicer)
+- **`RMB` / `1` / `K`:** Slot 1 — `SUB / BASS` (Heavy breaker / Noise-Gate charge cannon)
+- **`Q` / `3`:** Slot 3 — `PAD / TEXTURE` (Time-dilation & regen field dome)
+- **`E` / `Shift` / `4`:** Slot 4 — `PERC / TRIGGER` (Active parry & Voice Heat vent — works even when overheated!)
+- **`Space`:** Tempo-Synced Dash | **`R`:** Half-Time Drop Overload (at 100% Crowd Resonance)
+- **`Tab`:** Cycle Rack Banks (`1/2/3`) | **`[` / `]` / Wheel:** Live Macro Cutoff | **`-` / `=`:** Live Macro Overdrive
+- **`B`:** Toggle Two-Layer Synth Workbench (`Macro Mode` + `Eurorack Patch Bay` + Base64 `.patch.ron` import/export) | **`T`:** Fire Soundcheck Test Pulse | **`F` / `Enter`:** Interact / Portals | **`F11`:** Fullscreen
 
 ---
 

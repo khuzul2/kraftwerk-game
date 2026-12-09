@@ -1,0 +1,9 @@
+[package]
+name = "anim_rig"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+game_data.workspace = true
+glam.workspace = true
+kurbo.workspace = true

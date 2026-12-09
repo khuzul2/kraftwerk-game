@@ -1,0 +1,30 @@
+(
+    patch_name: "Rain_Pad_Shimmer",
+    author: "Aoi_T",
+    description: "Starter Slot 3. Wide dark harmonic dome that slows hostile projectiles and stabilizes planar Phase-Bridges.",
+    slot_type: PadTexture,
+    sequencer: (
+        euclidean: ( pulses: 2, steps: 16, rotation: 0 ),
+        arp_mode: Up,
+        turing_mutate: 0.15,
+        accent_mask: 0b1000_0000_1000_0000,
+        slide_mask:  0b1111_0000_1111_0000,
+        octave_offset: 0,
+        scale_override: None,
+    ),
+    engine: Subtractive(
+        osc1: ( waveform: Sine, detune_cents: -9.0, phase_reset: false ),
+        osc2: ( waveform: Sawtooth, detune_cents: 9.0, phase_reset: false, mix: 0.35 ),
+        filter: (
+            cutoff_hz: 920.0,
+            resonance_q: 0.42,
+            key_tracking: 0.3,
+        ),
+        envelope: ( attack_ms: 140.0, decay_ms: 480.0, sustain_level: 0.72, release_ms: 360.0 ),
+        lfo: ( rate_hz: 0.85, depth: 0.4, target: FilterCutoff ),
+        fx_chain: [
+            StereoPingPongDelay(time_ms: 350.0, feedback: 0.52, mix: 0.42),
+        ],
+    ),
+    visual_palette: ( stroke: "#4B3F82", emissive: "#00F5D4" ),
+)

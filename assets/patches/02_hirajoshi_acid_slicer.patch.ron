@@ -1,0 +1,31 @@
+(
+    patch_name: "Hirajoshi_Acid_Slicer",
+    author: "Aoi_T",
+    description: "Starter Slot 2. Razor sawtooth arpeggiator with evolving Turing Machine variation and 303 slide arcs.",
+    slot_type: LeadArp,
+    sequencer: (
+        euclidean: ( pulses: 5, steps: 16, rotation: 0 ),
+        arp_mode: UpDown,
+        turing_mutate: 0.25,
+        accent_mask: 0b1000_1001_0010_0100,
+        slide_mask:  0b0010_0000_0100_0010,
+        octave_offset: 0,
+        scale_override: None,
+    ),
+    engine: Subtractive(
+        osc1: ( waveform: Sawtooth, detune_cents: -6.0, phase_reset: true ),
+        osc2: ( waveform: Square(pulse_width: 0.35), detune_cents: 6.0, phase_reset: false, mix: 0.4 ),
+        filter: (
+            cutoff_hz: 1850.0,
+            resonance_q: 0.68,
+            key_tracking: 0.5,
+        ),
+        envelope: ( attack_ms: 3.0, decay_ms: 170.0, sustain_level: 0.2, release_ms: 55.0 ),
+        lfo: ( rate_hz: 4.26, depth: 0.18, target: FilterCutoff ),
+        fx_chain: [
+            DiodeClipper(drive_db: 9.0),
+            StereoPingPongDelay(time_ms: 234.0, feedback: 0.38, mix: 0.26),
+        ],
+    ),
+    visual_palette: ( stroke: "#00F5D4", emissive: "#FF2A85" ),
+)

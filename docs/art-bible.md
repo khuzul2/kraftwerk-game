@@ -79,6 +79,10 @@ Evaluated as closed-contour offset paths / analytical strokes with velocity-scal
 | 05 | **Enemy Model Sheet: Baseline Archetypes** | 2:1 Isometric Mob Sheet | `assets/concept_refs/05_ModelSheet_Enemy_Archetypes_GroundHum_StaticGlitch_SubGolem.jpg` | Exact 2:1 isometric silhouette language, hard cel-shading, and waveform VFX for Ground Hum, Static Glitch, Sub-Golem. |
 | 06 | **Environment Reference: Act I Neukölln Night Street** | 2:1 Isometric Street Template | `assets/concept_refs/06_EnvRef_Act1_Neukoelln_Spaeti_Street_25D.jpg` | Canonical 2:1 isometric Altbau street corner, balconies, sodium-amber streetlight cone, Späti neon spill, puddle reflections. |
 | 07 | **Environment Reference: Act III Underground Bunker Club** | 2:1 Isometric Arena Template | `assets/concept_refs/07_EnvRef_Act3_Bunker_Club_Arena_25D.jpg` | Concrete arena floor slab grid, vertical FFT LED strips on columns, overhead truss/line-array speaker framing, DJ booth. |
+| 08 | **Enemy Model Sheet: Noise-Gate Turret** | 2:1 Isometric Enemy Sheet | `assets/concept_refs/08_EnemyRef_NoiseGate_Turret.jpg` | Closed concrete shutter bollard with amber threshold bars vs. breached open louvers exposing cyan/magenta resonant speaker core. |
+| 09 | **Boss Concept Sheet: The Eviction Transformer** | 2:1 Isometric Act I Boss Sheet | `assets/concept_refs/09_BossRef_Eviction_Transformer.jpg` | Industrial transformer-golem with oil-cooled radiator shoulders, 3 ceramic insulator spires, hinged chest subwoofer, Phase 2 shield, Phase 3 arc discharge. |
+| 10 | **Environment Reference: Act I Neukölln WG Studio Hub** | 2:1 Isometric Hub Cutaway | `assets/concept_refs/10_EnvRef_Act1_Neukoelln_WG_Studio_Hub_25D.jpg` | Altbau room with rainy window, radiator, Synth Workbench + oscilloscope + amber lamp cone, red eviction notice, and holographic cyan Soundcheck Target Dummy. |
+| 11 | **Animation Reference: Aoi Combat Keyframes** | 2:1 Isometric Motion Key Sheet | `assets/concept_refs/11_AnimRef_Aoi_Combat_Keyframes.jpg` | 6 canonical combat/movement keyframes: Idle, Run Stride, Tempo Dash, Lead Sawtooth Slash, Sub Ground Slam, and Perc Trigger Parry. |
 
 ---
 

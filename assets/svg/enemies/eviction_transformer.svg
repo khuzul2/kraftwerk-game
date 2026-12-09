@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-120 -150 240 190">
+  <!-- Act I Boss: The Eviction Transformer (Anchored to 09_BossRef_Eviction_Transformer) -->
+  <g stroke="#0B0D14" stroke-width="3.2" stroke-linejoin="round">
+    <!-- Heavy Mechanical Legs -->
+    <polygon points="-44,-6 -16,8 -16,32 -44,18" fill="#353D4E"/>
+    <polygon points="-16,8 -2,1 -2,25 -16,32" fill="#1B202C"/>
+    <polygon points="12,0 40,14 40,36 12,22" fill="#2A3040"/>
+    <polygon points="40,14 54,7 54,29 40,36" fill="#1B202C"/>
+
+    <!-- Left Oil-Cooled Radiator Shoulder & Mechanical Arm -->
+    <polygon points="-98,-82 -60,-102 -46,-54 -84,-34" fill="#2F3646"/>
+    <line x1="-90" y1="-76" x2="-78" y2="-38" stroke="#151926" stroke-width="3"/>
+    <line x1="-80" y1="-82" x2="-68" y2="-44" stroke="#151926" stroke-width="3"/>
+    <line x1="-70" y1="-87" x2="-58" y2="-49" stroke="#151926" stroke-width="3"/>
+    <polygon points="-86,-36 -62,-44 -54,-2 -78,6" fill="#3A4254"/>
+    <!-- Braided Copper Shoulder Coil -->
+    <ellipse cx="-48" cy="-70" rx="14" ry="18" fill="#C97028"/>
+    <line x1="-56" y1="-78" x2="-40" y2="-78" stroke="#FF9E2C" stroke-width="2"/>
+    <line x1="-58" y1="-70" x2="-38" y2="-70" stroke="#FF9E2C" stroke-width="2"/>
+    <line x1="-56" y1="-62" x2="-40" y2="-62" stroke="#FF9E2C" stroke-width="2"/>
+
+    <!-- Right Oil-Cooled Radiator Shoulder & Mechanical Arm -->
+    <polygon points="56,-98 94,-80 82,-34 44,-52" fill="#1B202C"/>
+    <ellipse cx="48" cy="-72" rx="14" ry="18" fill="#A6551B"/>
+    <polygon points="64,-42 88,-34 94,4 70,-4" fill="#262D3B"/>
+
+    <!-- Central Transformer Cube Body -->
+    <polygon points="-48,-88 4,-114 54,-88 2,-62" fill="#465064"/>
+    <polygon points="-48,-88 2,-62 2,-2 -48,-28" fill="#313849"/>
+    <polygon points="2,-62 54,-88 54,-28 2,-2" fill="#1B202C"/>
+
+    <!-- Hinged Subwoofer Core Doors (Open revealing Glowing Cyan Subwoofer Core) -->
+    <polygon points="10,-52 46,-70 46,-26 10,-8" fill="#121624"/>
+    <ellipse cx="28" cy="-39" rx="14" ry="17" fill="#0F1824" stroke="#00F5D4" stroke-width="3"/>
+    <ellipse cx="28" cy="-39" rx="7" ry="9" fill="#00F5D4" opacity="0.85"/>
+    <ellipse cx="28" cy="-39" rx="3" ry="4" fill="#FFFFFF" stroke="none"/>
+    <!-- Open Hinged Armored Doors -->
+    <polygon points="10,-52 -6,-48 -6,-6 10,-8" fill="#2A3040"/>
+    <polygon points="46,-70 62,-74 62,-32 46,-26" fill="#1B202C"/>
+
+    <!-- Three Ceramic High-Voltage Insulator Spires on Top -->
+    <g fill="#9E5A36">
+      <polygon points="-32,-98 -24,-134 -16,-98"/>
+      <ellipse cx="-24" cy="-108" rx="9" ry="3.5"/>
+      <ellipse cx="-24" cy="-118" rx="7.5" ry="3"/>
+      <ellipse cx="-24" cy="-127" rx="5.5" ry="2.5"/>
+
+      <polygon points="-4,-108 4,-146 12,-108"/>
+      <ellipse cx="4" cy="-118" rx="9.5" ry="3.5"/>
+      <ellipse cx="4" cy="-129" rx="8" ry="3"/>
+      <ellipse cx="4" cy="-139" rx="6" ry="2.5"/>
+
+      <polygon points="22,-98 30,-134 38,-98"/>
+      <ellipse cx="30" cy="-108" rx="9" ry="3.5"/>
+      <ellipse cx="30" cy="-118" rx="7.5" ry="3"/>
+      <ellipse cx="30" cy="-127" rx="5.5" ry="2.5"/>
+    </g>
+    <!-- High-Voltage Arcs Across Spires -->
+    <polyline points="-24,-134 -10,-142 4,-146 18,-138 30,-134" fill="none" stroke="#FF9E2C" stroke-width="2.6"/>
+    <polyline points="-24,-132 -8,-136 4,-144 16,-142 30,-132" fill="none" stroke="#FF2A85" stroke-width="1.8"/>
+  </g>
+</svg>

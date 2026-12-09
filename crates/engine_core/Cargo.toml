@@ -1,0 +1,11 @@
+[package]
+name = "engine_core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+game_data.workspace = true
+bevy_ecs.workspace = true
+glam.workspace = true
+kurbo.workspace = true
+log.workspace = true

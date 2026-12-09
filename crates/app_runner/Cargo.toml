@@ -1,0 +1,25 @@
+[package]
+name = "app_runner"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+game_data.workspace = true
+engine_core.workspace = true
+synth_dsp.workspace = true
+anim_rig.workspace = true
+vector_render.workspace = true
+winit.workspace = true
+wgpu.workspace = true
+egui = { workspace = true, features = ["default_fonts"] }
+egui-wgpu.workspace = true
+egui-winit.workspace = true
+glam.workspace = true
+midir.workspace = true
+gilrs.workspace = true
+pollster.workspace = true
+png.workspace = true
+rtrb.workspace = true
+triple_buffer.workspace = true
+log.workspace = true
+env_logger.workspace = true
