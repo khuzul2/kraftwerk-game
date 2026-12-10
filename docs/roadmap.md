@@ -60,7 +60,15 @@
 - **Sprint 5 (Menus, Rotary Knobs, Drum Machine & Piano Roll UI):** Animated Main Menu, Pause Menu, Settings Modal + live Rhythm Calibrator, **Neukölln Studio Live-Set Prep Console** (4-Bar Drum Machine w/ preview, custom analytical rotary knobs + ADSR/Filter curves, 4-beat × 2-octave Piano Roll w/ Accent & Slide, Upgrades & Stage Intel, locked during stages!).
 - **Sprint 6 (Audits, Visual Verification & Standalone `.exe`):** Advisor & Game Designer audits, multi-screen smoke captures visually inspected, 4K/120 FPS & zero-alloc verification, standalone `dist/kraftwerk.exe` rebuild, and GitHub backup.
 
-## 4. Post-Demo Expansion (Acts II–V — Scoped After Act I Full Slice)
+## 4. Iteration 2 — Data-Driven Level Editor Architecture, Simplified UX & Bitwig/Ableton DAW UI
+*(Active next phase after Full-Game Act I `aa5e8fd`; full blueprint in `implementation_plan.md`)*
+- **Sprint 1 (Data-Driven Level & Enemy Configs):** External `assets/config/enemies.ron`, `assets/levels/campaign_act1.ron`, and `assets/levels/*.level.ron` (entry/exit points, per-enemy HP/Shield/Poise/Gate/Damage/Speed overrides, waves, cover/pylons/crates/rails) loaded by `engine_core` at startup + `--level <path>` flag.
+- **Sprint 2 (Standalone Map/Level Editor — `crates/level_editor` → `dist/kraftwerk_editor.exe`):** Interactive 2:1 isometric & top-down editor with Entry/Exit placement, Wave manager, Enemy brush & stat inspector, Prop tools, Undo/Redo, global `enemies.ron` balance table, and `▶ PLAYTEST MAP` launcher.
+- **Sprint 3 (Bitwig / Ableton Live 4-Bar Studio DAW UI):** Full-width bottom-dock Studio workspace with true 4-bar (64-step) overview + 1-bar zoom, click-and-drag painting, clickable audition pads, Mute/Solo, velocity lane, collapsed locked-drum drawer, and unified Track List switching between Drum Grid and spacious Piano Roll + 8-knob Device Strip.
+- **Sprint 4 (Simplified UX & Decluttered Combat HUD):** Single focused Act I rig (no Bank clutter), clean split-horizon Studio header popovers, decluttered 2-bar Combat HUD, auto-fading dialogue toasts, and `Space` DAW preview.
+- **Sprint 5 (Audits & Dual Standalone `.exe` Packaging):** Advisor + Game Designer audits, visual inspection of editor & new DAW screenshots, and shipping `dist/kraftwerk.exe` + `dist/kraftwerk_editor.exe` + editable `dist/assets/` configs.
+
+## 5. Post-Demo Expansion (Acts II–V — Scoped After Act I Iteration 2)
 Once the Act I Demo validates combat feel, onboarding, and community `.patch.ron` reception:
 - Act II (Mauerpark / Kreuzberg DIY + LFO/BBD + Resistor Baron + Minor Pentatonic/Dorian)
 - Act III (U-Bahn / Bunker Clubs + 4-op FM/Sidechain + The Monolith + Phrygian/Phrygian Dominant)

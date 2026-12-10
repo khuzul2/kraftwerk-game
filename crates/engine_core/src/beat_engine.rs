@@ -96,7 +96,9 @@ impl BeatEngine {
         self.modifiers.headroom_pct = headroom_pct;
         self.modifiers.groove_tier = groove_tier;
 
-        let chh_hits = if unlocked_drums.contains(&DrumInstrument::ClosedHat) {
+        let chh_hits = if unlocked_drums.contains(&DrumInstrument::ClosedHat)
+            && pattern.is_lane_audible(DrumInstrument::ClosedHat)
+        {
             pattern.lanes[DrumInstrument::ClosedHat.index()].count_ones()
         } else {
             0
@@ -108,7 +110,9 @@ impl BeatEngine {
             0.0
         };
 
-        let ride_hits = if unlocked_drums.contains(&DrumInstrument::RideCymbal) {
+        let ride_hits = if unlocked_drums.contains(&DrumInstrument::RideCymbal)
+            && pattern.is_lane_audible(DrumInstrument::RideCymbal)
+        {
             pattern.lanes[DrumInstrument::RideCymbal.index()].count_ones()
         } else {
             0
@@ -153,9 +157,9 @@ impl BeatEngine {
             if !unlocked_drums.contains(&inst) {
                 continue;
             }
-            if !pattern.get(inst, step) {
+            let Some(step_vel) = pattern.effective_velocity(inst, step) else {
                 continue;
-            }
+            };
 
             // During Half-Time Drop, odd 16th steps cut non-essential hats/percussion while
             // kicks and snares lock heavy!
@@ -171,11 +175,9 @@ impl BeatEngine {
             let velocity = if is_half_time
                 && matches!(inst, DrumInstrument::Kick | DrumInstrument::Snare)
             {
-                1.0
-            } else if step.is_multiple_of(4) {
-                0.95
+                step_vel.max(1.0)
             } else {
-                0.78
+                step_vel
             };
 
             cmds.push(AudioCommand::TriggerDrum {

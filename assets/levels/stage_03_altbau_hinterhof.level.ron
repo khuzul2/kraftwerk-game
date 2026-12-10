@@ -1,0 +1,73 @@
+(
+    id: "stage_03_altbau_hinterhof",
+    zone_id: Stage3AltbauHinterhof,
+    stage_number: Some(3),
+    display_name: "STAGE 3 · ALTBAU HINTERHOF",
+    subtitle: "Courtyard pillars, Noise-Gate Turrets & live Voltage Pylons. Crack the thresholds.",
+    biome: AltbauHinterhof,
+    bpm: 128.0,
+    root_midi: 57,
+    scale: Hirajoshi,
+    rain_level: 0.35,
+    arena_half_size: (13.0, 9.0),
+    entry_point: (-8.5, 0.0),
+    exit_point: Some((11.5, 0.0)),
+    studio_markers: None,
+    rail_surge: None,
+    obstacles: [
+        (kind: ConcretePillar, pos: (-2.0, -3.2), radius: 0.9),
+        (kind: ConcretePillar, pos: (-2.0, 3.2), radius: 0.9),
+        (kind: SpaetiBollard, pos: (3.5, 0.0), radius: 0.75),
+    ],
+    pylons: [
+        (pos: (0.5, -4.2)),
+        (pos: (0.5, 4.2)),
+    ],
+    crates: [
+        (pos: (-4.5, 4.8), hp: 20.0, drop: CryoHeatVent),
+        (pos: (5.5, -5.0), hp: 20.0, drop: SignalShards(15)),
+    ],
+    pickups: [],
+    waves: [
+        (
+            enemies: [
+                (kind: NoiseGateTurret, pos: (6.5, 0.0)),
+                (kind: GroundHum, pos: (3.5, -3.5)),
+                (kind: StaticGlitch, pos: (7.5, 3.8)),
+            ],
+        ),
+        (
+            enemies: [
+                (kind: NoiseGateTurret, pos: (6.5, -4.0)),
+                (kind: NoiseGateTurret, pos: (6.5, 4.0)),
+                (kind: FeedbackSwarmer, pos: (4.0, -1.5)),
+                (kind: FeedbackSwarmer, pos: (4.0, 1.5)),
+                (kind: FeedbackSwarmer, pos: (7.5, 0.0)),
+            ],
+        ),
+        (
+            enemies: [
+                (kind: NoiseGateTurret, pos: (8.0, -3.0)),
+                (kind: NoiseGateTurret, pos: (8.0, 3.0)),
+                (kind: GroundHum, pos: (4.0, -3.5)),
+                (kind: GroundHum, pos: (4.0, 3.5)),
+                (kind: StaticGlitch, pos: (5.5, 0.0)),
+            ],
+        ),
+    ],
+    intel_enemies: "Noise-Gate Turrets (need >=32 Gate Power — raise Attack or Sub Accent), Static Glitch, Ground Hum",
+    intel_reward: "150 Shards · Osc: PWM Square · Drum: 909 Clap",
+    dialogue: [
+        (
+            speaker: "AOI",
+            text: "Noise-Gate turrets deflect shallow taps! Punch through with Sub Accent (RMB), or return to Studio to slow Attack.",
+        ),
+    ],
+    reward: (
+        shards: 150,
+        unlock_osc: Some(PwmSquare),
+        unlock_drum: Some(Clap909),
+        unlock_palette: None,
+        unlocks_b_side: false,
+    ),
+)

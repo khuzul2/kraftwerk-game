@@ -1,18 +1,23 @@
 //! 2:1 isometric scene composition, static Berlin environment caching, SVG-rig assembly,
 //! 4 cosmetic Aoi palettes, all 11 Act I enemy/boss archetypes, props, and audio-reactive VFX.
 
-use game_data::{Act1ZoneId, AoiAnimState, AoiPaletteId, EnemyKind, SoundcheckMode, Waveform};
+use game_data::{
+    Act1ZoneId, AoiAnimState, AoiExpression, AoiPaletteId, BiomeKind, EnemyCatalog, EnemyKind,
+    LevelDefinition, SlotType, SoundcheckMode, Waveform,
+};
 use glam::{Vec2, Vec3};
 use kurbo::{Affine, BezPath, Cap, Ellipse, Join, Line, Point, Rect, RoundedRect, Stroke};
 use rayon::prelude::*;
 use synth_dsp::telemetry::AudioTelemetry;
 use vello::peniko::{Brush, Color, ColorStop, Fill, Gradient};
 
-use anim_rig::{compute_enemy_rig_pose, AoiRigPose};
+use anim_rig::{compute_enemy_rig_pose, AoiRigPose, AoiRigState};
 use engine_core::world::{
-    ArenaObstacle, HazardKind, ObstacleKind, PhaseTetherSnapshot, PickupKind, RailSurgeSnapshot,
-    RenderSnapshot, SupplyCrate, SupplyDropKind, VoltagePylon,
+    ArenaObstacle, ClockSnapshot, EnemySnapshot, HazardKind, ObstacleKind, PhaseTetherSnapshot,
+    PickupKind, PickupSnapshot, PlayerSnapshot, RailSurgeSnapshot, RenderSnapshot, SlotHudSnapshot,
+    SoundcheckTelemetry, SupplyCrate, SupplyDropKind, VoltagePylon,
 };
+use engine_core::BeatModifiers;
 
 use crate::particles::{RenderEffectsConfig, VisualEffectsState};
 use crate::projection::{DepthSortKey, Isometric2To1, Projection25D, RenderLayer};
@@ -111,7 +116,7 @@ fn aoi_palette_colors(id: AoiPaletteId) -> AoiPaletteColors {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct EnvCacheKey {
-    zone: Act1ZoneId,
+    biome: BiomeKind,
     width_px: u32,
     height_px: u32,
     scale_bits: u32,
@@ -119,7 +124,7 @@ struct EnvCacheKey {
     arena_y_bits: u32,
 }
 
-/// Caches static 2:1 isometric Berlin environment geometry per `(Act1ZoneId, viewport, scale)`
+/// Caches static 2:1 isometric Berlin environment geometry per `(BiomeKind, viewport, scale)`
 /// so cobblestones, Altbau facades, Hinterhof courtyards, U8 tunnels, and WG studio geometry
 /// are not rebuilt each frame.
 #[derive(Default)]
@@ -139,14 +144,14 @@ impl StaticEnvCache {
     /// Returns cached `(static_base_scene, static_emissive_scene)` anchored at `camera_world = ZERO`.
     pub fn get_or_build(
         &mut self,
-        zone: Act1ZoneId,
+        biome: BiomeKind,
         viewport: Vec2,
         arena_half_size: Vec2,
         iso: Isometric2To1,
         svg: &SvgLibrary,
     ) -> (&vello::Scene, &vello::Scene) {
         let key = EnvCacheKey {
-            zone,
+            biome,
             width_px: viewport.x.round() as u32,
             height_px: viewport.y.round() as u32,
             scale_bits: iso.effective_scale().to_bits(),
@@ -160,7 +165,7 @@ impl StaticEnvCache {
             let mut emissive = vello::Scene::new();
             let origin_iso = Isometric2To1::new(Vec2::ZERO, iso.zoom, iso.pixels_per_unit);
             build_static_environment(
-                zone,
+                biome,
                 viewport,
                 arena_half_size,
                 origin_iso,
@@ -208,6 +213,28 @@ impl Default for SceneComposer {
     }
 }
 
+/// Computes the canonical 2:1 isometric camera for a [`RenderSnapshot`].
+///
+/// When inside the Neukölln WG Studio with the bottom-dock DAW open (`studio_daw_open`),
+/// the camera shifts down-screen along `(+X, +Y)` equally so Aoi, the synth desk, and
+/// the Holographic Soundcheck Dummy sit centered inside the unobstructed top ~42% viewport strip.
+#[inline]
+pub fn studio_aware_camera(
+    snapshot: &RenderSnapshot,
+    viewport: Vec2,
+    studio_daw_open: bool,
+) -> Isometric2To1 {
+    let mut cam_world = if snapshot.biome == BiomeKind::WgStudio {
+        snapshot.player.pos * 0.25
+    } else {
+        snapshot.player.pos * 0.45
+    };
+    if snapshot.zone == Act1ZoneId::NeukoellnWgStudio && studio_daw_open {
+        cam_world += Vec2::splat(4.4);
+    }
+    Isometric2To1::for_viewport(cam_world, viewport)
+}
+
 impl SceneComposer {
     pub fn new() -> Self {
         Self {
@@ -242,12 +269,25 @@ impl SceneComposer {
         viewport: Vec2,
         svg: &SvgLibrary,
     ) -> (&vello::Scene, &vello::Scene) {
-        let cam_world = match snapshot.zone {
-            Act1ZoneId::NeukoellnWgStudio | Act1ZoneId::Act1Victory => snapshot.player.pos * 0.25,
-            _ => snapshot.player.pos * 0.45,
-        };
-        let iso = Isometric2To1::for_viewport(cam_world, viewport);
+        let iso = studio_aware_camera(snapshot, viewport, snapshot.workbench_open);
         self.compose_with_camera(snapshot, aoi_pose, telemetry, viewport, iso, svg)
+    }
+
+    /// Composes a live 2:1 isometric preview scene directly from an editor [`LevelDefinition`]
+    /// and [`EnemyCatalog`] with zero duplicated rendering code.
+    pub fn compose_level_preview(
+        &mut self,
+        level: &LevelDefinition,
+        catalog: &EnemyCatalog,
+        active_wave_filter: Option<usize>,
+        viewport: Vec2,
+        iso: Isometric2To1,
+        svg: &SvgLibrary,
+    ) -> (&vello::Scene, &vello::Scene) {
+        let snapshot = preview_snapshot_from_level(level, catalog, active_wave_filter);
+        let aoi_pose = AoiRigState::sample_animation_frame(AoiAnimState::Idle, 0, 8);
+        let telemetry = AudioTelemetry::default();
+        self.compose_with_camera(&snapshot, &aoi_pose, &telemetry, viewport, iso, svg)
     }
 
     /// Composes `base_scene` and `emissive_scene` with an explicit [`Isometric2To1`] camera.
@@ -276,24 +316,24 @@ impl SceneComposer {
         }
         let zoom = shaken_iso.zoom as f64;
 
-        // 1. Far Berlin skyline silhouette on outdoor zones (RenderLayer::Skyline)
+        // 1. Far Berlin skyline silhouette on outdoor biomes (RenderLayer::Skyline)
         if !matches!(
-            snapshot.zone,
-            Act1ZoneId::NeukoellnWgStudio | Act1ZoneId::Stage5UBahnTunnel
+            snapshot.biome,
+            BiomeKind::WgStudio | BiomeKind::UBahnTunnel
         ) {
             draw_berlin_skyline(
                 &mut self.base_scene,
                 &mut self.emissive_scene,
                 viewport,
                 shaken_iso,
-                snapshot.zone,
+                snapshot.biome,
                 telemetry,
             );
         }
 
         // 2. Cached static 2:1 isometric environment appended via pure 2D camera translation
         let (static_base, static_emissive) = self.env_cache.get_or_build(
-            snapshot.zone,
+            snapshot.biome,
             viewport,
             snapshot.arena_half_size,
             shaken_iso,
@@ -306,8 +346,13 @@ impl SceneComposer {
         self.base_scene.append(static_base, Some(cam_xform));
         self.emissive_scene.append(static_emissive, Some(cam_xform));
 
-        // 3. Zone-specific dynamic stage lighting, Third-Rail Surge, ripples & equalizers
-        if snapshot.zone == Act1ZoneId::Stage8SubstationBoss {
+        // 3. Biome-specific dynamic stage lighting, Third-Rail Surge, ripples & equalizers
+        if snapshot.biome == BiomeKind::SubstationBoss
+            || snapshot
+                .enemies
+                .iter()
+                .any(|e| e.kind == EnemyKind::EvictionTransformerBoss)
+        {
             draw_stage8_phase_lighting(
                 &mut self.base_scene,
                 &mut self.emissive_scene,
@@ -339,7 +384,7 @@ impl SceneComposer {
         self.vfx.draw_puddle_ripples(
             &mut self.base_scene,
             &mut self.emissive_scene,
-            snapshot.zone,
+            snapshot.biome,
             viewport,
             shaken_iso,
         );
@@ -690,7 +735,7 @@ impl SceneComposer {
         self.vfx.draw_rain(
             &mut self.base_scene,
             &mut self.emissive_scene,
-            snapshot.zone,
+            snapshot.biome,
             viewport,
             shaken_iso,
         );
@@ -725,8 +770,254 @@ impl SceneComposer {
     }
 }
 
+/// Converts a data-driven [`LevelDefinition`] and [`EnemyCatalog`] into an immutable
+/// [`RenderSnapshot`] suitable for [`SceneComposer::compose_with_camera`].
+///
+/// When `active_wave_filter` is `Some(w)`, only enemies in wave `w` are included;
+/// when `None`, enemies across all waves are previewed together.
+pub fn preview_snapshot_from_level(
+    level: &LevelDefinition,
+    catalog: &EnemyCatalog,
+    active_wave_filter: Option<usize>,
+) -> RenderSnapshot {
+    let mut enemies = Vec::new();
+    let mut next_id = 100u64;
+
+    for (w_idx, wave) in level.waves.iter().enumerate() {
+        if let Some(filter) = active_wave_filter {
+            if w_idx != filter {
+                continue;
+            }
+        }
+        for spec in &wave.enemies {
+            let base = catalog.get(spec.kind);
+            let max_hp = spec.hp_override.unwrap_or(base.max_hp).max(1.0);
+            let max_shield = spec.shield_override.unwrap_or(base.max_shield).max(0.0);
+            let max_poise = spec.poise_override.unwrap_or(base.max_poise).max(1.0);
+            let gate_threshold = spec
+                .gate_threshold_override
+                .unwrap_or(base.gate_threshold)
+                .max(0.0);
+            enemies.push(EnemySnapshot {
+                id: next_id,
+                kind: spec.kind,
+                pos: Vec2::new(spec.pos[0], spec.pos[1]),
+                vel: Vec2::ZERO,
+                radius: base.radius,
+                hp: max_hp,
+                max_hp,
+                shield: max_shield,
+                max_shield,
+                gate_threshold,
+                gate_breached: false,
+                poise: max_poise,
+                max_poise,
+                staggered: false,
+                boss_phase: 1,
+                telegraph_ratio: 0.0,
+                hit_flash: false,
+                tethered_shielded: false,
+            });
+            next_id += 1;
+        }
+    }
+
+    if let Some(markers) = level.studio_markers {
+        if !enemies.iter().any(|e| e.kind == EnemyKind::SoundcheckDummy) {
+            let base = catalog.get(EnemyKind::SoundcheckDummy);
+            enemies.push(EnemySnapshot {
+                id: next_id,
+                kind: EnemyKind::SoundcheckDummy,
+                pos: Vec2::new(markers.dummy_pos[0], markers.dummy_pos[1]),
+                vel: Vec2::ZERO,
+                radius: base.radius,
+                hp: base.max_hp,
+                max_hp: base.max_hp,
+                shield: 0.0,
+                max_shield: 0.0,
+                gate_threshold: 0.0,
+                gate_breached: false,
+                poise: base.max_poise,
+                max_poise: base.max_poise,
+                staggered: false,
+                boss_phase: 0,
+                telegraph_ratio: 0.0,
+                hit_flash: false,
+                tethered_shielded: false,
+            });
+        }
+    }
+
+    // Preview Phase Linker tethers between each PhaseLinker and up to 2 nearest allies
+    let mut phase_tethers = Vec::new();
+    for (i, linker) in enemies.iter().enumerate() {
+        if linker.kind != EnemyKind::PhaseLinker {
+            continue;
+        }
+        let mut allies: Vec<(usize, f32)> = enemies
+            .iter()
+            .enumerate()
+            .filter(|(j, e)| *j != i && e.kind != EnemyKind::PhaseLinker)
+            .map(|(j, e)| (j, e.pos.distance_squared(linker.pos)))
+            .filter(|(_, d2)| *d2 <= 9.5 * 9.5)
+            .collect();
+        allies.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for (ally_idx, _) in allies.into_iter().take(2) {
+            phase_tethers.push(PhaseTetherSnapshot {
+                from: linker.pos,
+                to: enemies[ally_idx].pos,
+            });
+        }
+    }
+
+    let obstacles = level
+        .obstacles
+        .iter()
+        .enumerate()
+        .map(|(i, o)| ArenaObstacle {
+            id: 1000 + i as u64,
+            pos: Vec2::new(o.pos[0], o.pos[1]),
+            radius: o.radius,
+            kind: o.kind,
+        })
+        .collect();
+
+    let pylons = level
+        .pylons
+        .iter()
+        .enumerate()
+        .map(|(i, p)| VoltagePylon {
+            id: 2000 + i as u64,
+            pos: Vec2::new(p.pos[0], p.pos[1]),
+            charge: 1.0,
+            cooldown_ticks: 0,
+        })
+        .collect();
+
+    let crates = level
+        .crates
+        .iter()
+        .enumerate()
+        .map(|(i, c)| SupplyCrate {
+            id: 3000 + i as u64,
+            pos: Vec2::new(c.pos[0], c.pos[1]),
+            hp: c.hp,
+            drop: c.drop,
+        })
+        .collect();
+
+    let pickups = level
+        .pickups
+        .iter()
+        .enumerate()
+        .map(|(i, p)| PickupSnapshot {
+            id: 4000 + i as u64,
+            pos: Vec2::new(p.pos[0], p.pos[1]),
+            kind: PickupKind::Cartridge(p.cartridge_index),
+            label: p.label.clone(),
+        })
+        .collect();
+
+    RenderSnapshot {
+        tick: 0,
+        zone: level.zone_id,
+        biome: level.biome,
+        level_display_name: level.display_name.clone(),
+        level_subtitle: level.subtitle.clone(),
+        is_custom_level: true,
+        wave_index: active_wave_filter.map(|w| w as u8 + 1).unwrap_or(1),
+        total_waves: level.waves.len() as u8,
+        arena_half_size: Vec2::new(level.arena_half_size[0], level.arena_half_size[1]),
+        portal_pos: level.exit_point.map(|p| Vec2::new(p[0], p[1])),
+        portal_open: true,
+        workbench_pos: level
+            .studio_markers
+            .map(|m| Vec2::new(m.workbench_pos[0], m.workbench_pos[1])),
+        eviction_notice_pos: level
+            .studio_markers
+            .map(|m| Vec2::new(m.eviction_notice_pos[0], m.eviction_notice_pos[1])),
+        player: PlayerSnapshot {
+            pos: Vec2::new(level.entry_point[0], level.entry_point[1]),
+            vel: Vec2::ZERO,
+            aim_dir: Vec2::X,
+            hp: 100.0,
+            max_hp: 100.0,
+            voice_heat: 0.0,
+            overheated: false,
+            crowd_resonance: 0.0,
+            polyphony_used: 0.0,
+            polyphony_budget: 16.0,
+            harmonic_lock_active: false,
+            active_bank: 0,
+            anim_state: AoiAnimState::Idle,
+            anim_timer_ticks: 0,
+            expression: AoiExpression::Focused,
+            palette: AoiPaletteId::OliveClassic,
+            is_dashing: false,
+            is_parrying: false,
+            hit_flash: false,
+            charge_progress: None,
+        },
+        rack_slots: std::array::from_fn(|i| SlotHudSnapshot {
+            slot_type: SlotType::from_index(i).unwrap_or(SlotType::LeadArp),
+            patch_name: String::new(),
+            stroke_rgba: [0, 245, 212, 255],
+            emissive_rgba: [0, 245, 212, 255],
+            current_step: 0,
+            last_step_idx: 0,
+            total_steps: 16,
+            range: 4.0,
+            base_damage: 20.0,
+            threshold_power: 20.0,
+            shield_break_mult: 1.0,
+            polyphony_cost: 1.0,
+        }),
+        enemies,
+        attacks: Vec::new(),
+        slide_ribbons: Vec::new(),
+        pad_fields: Vec::new(),
+        hazards: Vec::new(),
+        obstacles,
+        pylons,
+        crates,
+        pickups,
+        floating_texts: Vec::new(),
+        rail_surge: level.rail_surge.map(|rs| RailSurgeSnapshot {
+            active: false,
+            telegraphing: true,
+            y_min: rs.y_min,
+            y_max: rs.y_max,
+        }),
+        phase_tethers,
+        visual_events: Vec::new(),
+        beat_modifiers: BeatModifiers::default(),
+        narrative_speaker: String::new(),
+        narrative_text: String::new(),
+        clock: ClockSnapshot {
+            bpm: level.bpm,
+            beat_phase: 0.0,
+            beat_in_bar: 0,
+            beat_pulse: 0.35,
+            sixteenth_index: 0,
+            bar_index: 0,
+            half_time_remaining: 0.0,
+            is_half_time: false,
+        },
+        soundcheck: SoundcheckTelemetry::default(),
+        soundcheck_mode: SoundcheckMode::Standard,
+        workbench_open: false,
+        studio_preview_playing: false,
+        studio_preview_slot: 1,
+        studio_audition_stage: level.zone_id,
+        signal_shards: 0,
+        highest_unlocked_stage: 1,
+        b_side_unlocked: false,
+        stage_clear: None,
+    }
+}
+
 fn build_static_environment(
-    zone: Act1ZoneId,
+    biome: BiomeKind,
     viewport: Vec2,
     arena_half_size: Vec2,
     iso: Isometric2To1,
@@ -737,7 +1028,7 @@ fn build_static_environment(
     let scale = iso.effective_scale();
     let zoom = iso.zoom as f64;
 
-    if zone == Act1ZoneId::NeukoellnWgStudio {
+    if biome == BiomeKind::WgStudio {
         let center_pt = iso.project_ground(Vec2::ZERO, viewport);
         let room_scale = (35.0 * scale as f64) / 740.0;
         let xform = Affine::translate((center_pt.x, center_pt.y - 90.0 * room_scale))
@@ -818,15 +1109,13 @@ fn build_static_environment(
     );
 
     // Floor surface tone tailored per Berlin biome
-    let floor_fill = match zone {
-        Act1ZoneId::Stage5UBahnTunnel => Color::from_rgba8(24, 30, 42, 255),
-        Act1ZoneId::Stage3AltbauHinterhof | Act1ZoneId::Stage4BoilerMidBoss => {
+    let floor_fill = match biome {
+        BiomeKind::UBahnTunnel => Color::from_rgba8(24, 30, 42, 255),
+        BiomeKind::AltbauHinterhof | BiomeKind::BoilerCourtyard => {
             Color::from_rgba8(24, 26, 39, 255)
         }
-        Act1ZoneId::Stage7SwitchyardGauntlet | Act1ZoneId::BSideKottiUnderground => {
-            Color::from_rgba8(22, 20, 36, 255)
-        }
-        Act1ZoneId::Stage8SubstationBoss => Color::from_rgba8(18, 22, 34, 255),
+        BiomeKind::Switchyard | BiomeKind::KottiClub => Color::from_rgba8(22, 20, 36, 255),
+        BiomeKind::SubstationBoss => Color::from_rgba8(18, 22, 34, 255),
         _ => Color::from_rgba8(20, 25, 40, 255),
     };
     let mut floor = BezPath::new();
@@ -837,8 +1126,8 @@ fn build_static_environment(
     floor.close_path();
     base.fill(Fill::NonZero, Affine::IDENTITY, floor_fill, None, &floor);
 
-    // Stage 4 Boiler Mid-Boss: warm amber boiler room floor haze wash
-    if zone == Act1ZoneId::Stage4BoilerMidBoss {
+    // Boiler Courtyard: warm amber boiler room floor haze wash
+    if biome == BiomeKind::BoilerCourtyard {
         let floor_c = iso.project_ground(Vec2::ZERO, viewport);
         let haze_grad = Gradient::new_radial(floor_c, (hx * scale) * 0.95).with_stops([
             ColorStop::from((0.0, palette::with_alpha(palette::SODIUM_AMBER, 0.22))),
@@ -855,12 +1144,10 @@ fn build_static_environment(
     }
 
     // Isometric cobblestone / concrete slab grid lines
-    let grid_col = match zone {
-        Act1ZoneId::Stage7SwitchyardGauntlet | Act1ZoneId::BSideKottiUnderground => {
-            Color::from_rgba8(62, 30, 56, 175)
-        }
-        Act1ZoneId::Stage5UBahnTunnel => Color::from_rgba8(38, 52, 66, 175),
-        Act1ZoneId::Stage4BoilerMidBoss => Color::from_rgba8(58, 42, 36, 170),
+    let grid_col = match biome {
+        BiomeKind::Switchyard | BiomeKind::KottiClub => Color::from_rgba8(62, 30, 56, 175),
+        BiomeKind::UBahnTunnel => Color::from_rgba8(38, 52, 66, 175),
+        BiomeKind::BoilerCourtyard => Color::from_rgba8(58, 42, 36, 170),
         _ => Color::from_rgba8(32, 40, 62, 165),
     };
     let grid_stroke = Stroke::new(1.1 * zoom);
@@ -904,12 +1191,12 @@ fn build_static_environment(
     border.line_to(b3);
     border.close_path();
 
-    let border_col = match zone {
-        Act1ZoneId::Stage4BoilerMidBoss => palette::SODIUM_AMBER,
-        Act1ZoneId::Stage5UBahnTunnel => Color::from_rgba8(230, 190, 58, 255),
-        Act1ZoneId::Stage7SwitchyardGauntlet
-        | Act1ZoneId::Stage8SubstationBoss
-        | Act1ZoneId::BSideKottiUnderground => palette::ACID_MAGENTA,
+    let border_col = match biome {
+        BiomeKind::BoilerCourtyard => palette::SODIUM_AMBER,
+        BiomeKind::UBahnTunnel => Color::from_rgba8(230, 190, 58, 255),
+        BiomeKind::Switchyard | BiomeKind::SubstationBoss | BiomeKind::KottiClub => {
+            palette::ACID_MAGENTA
+        }
         _ => palette::NEON_CYAN_OSC,
     };
     base.stroke(
@@ -919,10 +1206,7 @@ fn build_static_environment(
         None,
         &border,
     );
-    if matches!(
-        zone,
-        Act1ZoneId::Stage7SwitchyardGauntlet | Act1ZoneId::BSideKottiUnderground
-    ) {
+    if matches!(biome, BiomeKind::Switchyard | BiomeKind::KottiClub) {
         emissive.stroke(
             &Stroke::new(3.0 * zoom),
             Affine::IDENTITY,
@@ -932,8 +1216,8 @@ fn build_static_environment(
         );
     }
 
-    // Stage 5 U8 Tunnel: Yellow tactile steel platform edge stripe along south/north edges
-    if zone == Act1ZoneId::Stage5UBahnTunnel {
+    // U-Bahn Tunnel: Yellow tactile steel platform edge stripe along south/north edges
+    if biome == BiomeKind::UBahnTunnel {
         let s0 = iso.project_ground(Vec2::new(-arena_half_size.x, arena_half_size.y - 0.55), viewport);
         let s1 = iso.project_ground(Vec2::new(arena_half_size.x, arena_half_size.y - 0.55), viewport);
         let yellow_strip = Line::new(s0, s1);
@@ -956,10 +1240,7 @@ fn build_static_environment(
     }
 
     // Wet puddles with planar inverted neon reflection spills (outdoor street/courtyard/substation)
-    if !matches!(
-        zone,
-        Act1ZoneId::Stage5UBahnTunnel | Act1ZoneId::Act1Victory
-    ) {
+    if biome != BiomeKind::UBahnTunnel {
         let puddle_specs = [
             (Vec2::new(-3.2, 2.2), 2.1, palette::NEON_CYAN_OSC),
             (Vec2::new(4.4, -1.8), 1.9, palette::ACID_MAGENTA),
@@ -1014,10 +1295,10 @@ fn build_static_environment(
         &floor,
     );
 
-    // Back-wall Berlin architectural framing per Act I biome
+    // Back-wall Berlin architectural framing per biome
     let wall_scale = (scale as f64 / 44.0) * 1.05;
-    match zone {
-        Act1ZoneId::Stage1SpaetiRain | Act1ZoneId::Act1Victory => {
+    match biome {
+        BiomeKind::SpaetiStreet => {
             let left_wall = iso.project_ground(Vec2::new(-hx + 0.4, -2.5), viewport);
             base.append(
                 &svg.altbau_wall_module.scene,
@@ -1069,33 +1350,7 @@ fn build_static_environment(
                 &Ellipse::new(lamp_c, (9.0 * spaeti_s, 4.5 * spaeti_s), 0.0),
             );
         }
-        Act1ZoneId::Stage2BackAlley => {
-            let wall_positions = [
-                Vec2::new(-hx + 0.4, -3.5),
-                Vec2::new(-hx + 0.4, 1.5),
-                Vec2::new(-5.5, -hy + 0.3),
-                Vec2::new(0.5, -hy + 0.3),
-                Vec2::new(6.2, -hy + 0.3),
-            ];
-            for (idx, pos) in wall_positions.iter().enumerate() {
-                let pt = iso.project_ground(*pos, viewport);
-                base.append(
-                    &svg.altbau_wall_module.scene,
-                    Some(Affine::translate((pt.x, pt.y)) * Affine::scale(wall_scale * 1.08)),
-                );
-                if idx % 2 == 0 {
-                    let lamp_pt = Point::new(pt.x, pt.y - 115.0 * wall_scale);
-                    emissive.fill(
-                        Fill::NonZero,
-                        Affine::IDENTITY,
-                        palette::with_alpha(palette::SODIUM_AMBER, 0.72),
-                        None,
-                        &Ellipse::new(lamp_pt, (8.0 * zoom, 5.0 * zoom), 0.0),
-                    );
-                }
-            }
-        }
-        Act1ZoneId::Stage3AltbauHinterhof | Act1ZoneId::Stage4BoilerMidBoss => {
+        BiomeKind::AltbauHinterhof | BiomeKind::BoilerCourtyard => {
             let court_s = wall_scale * 1.06;
             let left_wing = iso.project_ground(Vec2::new(-hx + 0.5, -3.2), viewport);
             base.append(
@@ -1126,7 +1381,7 @@ fn build_static_environment(
                 &Ellipse::new(lamp_c, (10.0 * court_s, 10.0 * court_s), 0.0),
             );
 
-            if zone == Act1ZoneId::Stage4BoilerMidBoss {
+            if biome == BiomeKind::BoilerCourtyard {
                 // Soft warm amber boiler haze along back archway so brick & lamp stay crisp
                 let haze_pt = Point::new(center_court.x, center_court.y - 48.0 * court_s);
                 let haze_r = 165.0 * zoom;
@@ -1145,7 +1400,7 @@ fn build_static_environment(
                 );
             }
         }
-        Act1ZoneId::Stage5UBahnTunnel => {
+        BiomeKind::UBahnTunnel => {
             let tunnel_s = wall_scale * 1.12;
             let wall_anchors = [
                 Vec2::new(-5.8, -hy + 0.2),
@@ -1181,14 +1436,9 @@ fn build_static_environment(
                 );
             }
         }
-        Act1ZoneId::Stage6RelayPerimeter
-        | Act1ZoneId::Stage7SwitchyardGauntlet
-        | Act1ZoneId::BSideKottiUnderground => {
-            let is_phrygian = matches!(
-                zone,
-                Act1ZoneId::Stage7SwitchyardGauntlet | Act1ZoneId::BSideKottiUnderground
-            );
-            if zone == Act1ZoneId::BSideKottiUnderground {
+        BiomeKind::RelayPerimeter | BiomeKind::Switchyard | BiomeKind::KottiClub => {
+            let is_phrygian = matches!(biome, BiomeKind::Switchyard | BiomeKind::KottiClub);
+            if biome == BiomeKind::KottiClub {
                 let pt = iso.project_ground(Vec2::new(-2.0, -hy + 0.2), viewport);
                 base.append(
                     &svg.ubahn_tunnel_wall.scene,
@@ -1215,7 +1465,7 @@ fn build_static_environment(
                 );
             }
         }
-        Act1ZoneId::Stage8SubstationBoss => {
+        BiomeKind::SubstationBoss => {
             let block_positions = [
                 Vec2::new(-hx + 0.6, -5.0),
                 Vec2::new(-5.5, -hy + 0.5),
@@ -1238,7 +1488,7 @@ fn build_static_environment(
                 );
             }
         }
-        Act1ZoneId::NeukoellnWgStudio => {}
+        BiomeKind::WgStudio => {}
     }
 }
 
@@ -1481,7 +1731,7 @@ fn draw_berlin_skyline(
     emissive: &mut vello::Scene,
     viewport: Vec2,
     iso: Isometric2To1,
-    zone: Act1ZoneId,
+    biome: BiomeKind,
     telemetry: &AudioTelemetry,
 ) {
     let w = viewport.x as f64;
@@ -1490,18 +1740,12 @@ fn draw_berlin_skyline(
     let parallax_x = (-iso.camera_world.x + iso.camera_world.y) as f64 * 4.5;
     let stroke_w = 0.8 * iso.stroke_scale(1.8) as f64;
 
-    let (sky_top, sky_bot) = match zone {
-        Act1ZoneId::Act1Victory => (
-            Color::from_rgba8(24, 24, 48, 255),
-            Color::from_rgba8(62, 42, 58, 255),
-        ),
-        Act1ZoneId::Stage7SwitchyardGauntlet
-        | Act1ZoneId::Stage8SubstationBoss
-        | Act1ZoneId::BSideKottiUnderground => (
+    let (sky_top, sky_bot) = match biome {
+        BiomeKind::Switchyard | BiomeKind::SubstationBoss | BiomeKind::KottiClub => (
             Color::from_rgba8(14, 10, 24, 255),
             Color::from_rgba8(38, 16, 40, 255),
         ),
-        Act1ZoneId::Stage4BoilerMidBoss => (
+        BiomeKind::BoilerCourtyard => (
             Color::from_rgba8(18, 14, 22, 255),
             Color::from_rgba8(42, 26, 22, 255),
         ),
@@ -1524,10 +1768,8 @@ fn draw_berlin_skyline(
 
     let skyline_fill = Color::from_rgba8(19, 24, 39, 255);
     let skyline_edge = if matches!(
-        zone,
-        Act1ZoneId::Stage7SwitchyardGauntlet
-            | Act1ZoneId::Stage8SubstationBoss
-            | Act1ZoneId::BSideKottiUnderground
+        biome,
+        BiomeKind::Switchyard | BiomeKind::SubstationBoss | BiomeKind::KottiClub
     ) {
         palette::with_alpha(palette::ACID_MAGENTA, 0.52)
     } else {
@@ -1579,10 +1821,8 @@ fn draw_berlin_skyline(
         &sphere,
     );
     let beacon_col = if matches!(
-        zone,
-        Act1ZoneId::Stage7SwitchyardGauntlet
-            | Act1ZoneId::Stage8SubstationBoss
-            | Act1ZoneId::BSideKottiUnderground
+        biome,
+        BiomeKind::Switchyard | BiomeKind::SubstationBoss | BiomeKind::KottiClub
     ) {
         palette::ACID_MAGENTA
     } else {
@@ -1647,10 +1887,7 @@ fn draw_architectural_equalizers(
     viewport: Vec2,
     iso: Isometric2To1,
 ) {
-    if matches!(
-        snapshot.zone,
-        Act1ZoneId::NeukoellnWgStudio | Act1ZoneId::Act1Victory
-    ) {
+    if snapshot.biome == BiomeKind::WgStudio {
         return;
     }
     let scale = iso.effective_scale() as f64;
@@ -1658,11 +1895,11 @@ fn draw_architectural_equalizers(
     let hx = snapshot.arena_half_size.x;
     let hy = snapshot.arena_half_size.y;
 
-    let height_mult = match snapshot.zone {
-        Act1ZoneId::Stage6RelayPerimeter
-        | Act1ZoneId::Stage7SwitchyardGauntlet
-        | Act1ZoneId::Stage8SubstationBoss
-        | Act1ZoneId::BSideKottiUnderground => 1.42,
+    let height_mult = match snapshot.biome {
+        BiomeKind::RelayPerimeter
+        | BiomeKind::Switchyard
+        | BiomeKind::SubstationBoss
+        | BiomeKind::KottiClub => 1.42,
         _ => 1.0,
     };
 

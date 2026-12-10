@@ -2,6 +2,7 @@
 //! Act I 8-Stage progression, settings, and persistent save profiles.
 
 pub mod beat;
+pub mod level;
 pub mod patch;
 pub mod save;
 pub mod scale;
@@ -9,7 +10,14 @@ pub mod settings;
 pub mod zone;
 
 pub use beat::{
-    BeatGrooveTier, BeatPattern, DrumInstrument, BEAT_BARS, BEAT_TOTAL_STEPS, STEPS_PER_BAR,
+    BeatGrooveTier, BeatPattern, DrumInstrument, StepVelocity, BEAT_BARS, BEAT_TOTAL_STEPS,
+    STEPS_PER_BAR,
+};
+pub use level::{
+    BiomeKind, CampaignManifest, CratePlacement, EnemyBaseStats, EnemyCatalog, EnemySpawnSpec,
+    LevelDefinition, LevelRegistry, ObstacleKind, ObstaclePlacement, OwnedDialogueBeat,
+    PickupPlacement, PylonPlacement, RailSurgeConfig, StudioMarkers, SupplyDropKind,
+    WaveDefinition,
 };
 pub use patch::{
     ArpMode, EnvelopeConfig, EuclideanConfig, FilterConfig, FxNode, GroovePreset, LfoConfig,
@@ -23,6 +31,51 @@ pub use zone::{
     Act1ZoneId, AoiAnimState, AoiExpression, AoiPaletteId, DialogueBeat, Difficulty, EnemyKind,
     SoundcheckMode, StageRank, StageReward,
 };
+
+/// Atomically writes `contents` to `path` via a sibling `.kraftwerk.tmp` file, `sync_all()`, and `rename`.
+pub(crate) fn write_atomic(path: &std::path::Path, contents: &str) -> Result<(), String> {
+    use std::io::Write;
+
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
+        }
+    }
+
+    let mut tmp_name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| std::ffi::OsString::from("file"));
+    tmp_name.push(".kraftwerk.tmp");
+    let tmp_path = path.with_file_name(tmp_name);
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&tmp_path)?;
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!(
+            "Failed to write temporary file {}: {e}",
+            tmp_path.display()
+        ));
+    }
+
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!(
+            "Failed to rename {} over {}: {e}",
+            tmp_path.display(),
+            path.display()
+        ));
+    }
+
+    Ok(())
+}
 
 #[cfg(test)]
 mod tests {
@@ -335,6 +388,219 @@ mod tests {
         profile.set_rack_banks(banks.clone());
         assert_eq!(profile.rack_slots[0].patch_name, "Bank0_Custom_Sub");
         assert_eq!(profile.effective_rack_banks(), banks);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn beat_pattern_velocity_mute_solo_and_backward_compat() {
+        // Legacy RON without accent_lanes, ghost_lanes, muted, soloed must deserialize cleanly
+        let legacy_ron = r#"(
+            name: "Legacy Beat",
+            lanes: (1, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+        )"#;
+        let mut pat: BeatPattern =
+            ron::from_str(legacy_ron).expect("Legacy BeatPattern RON must deserialize");
+        assert_eq!(pat.get_velocity(DrumInstrument::Kick, 0), StepVelocity::Normal);
+        assert_eq!(pat.get_velocity(DrumInstrument::Kick, 1), StepVelocity::Off);
+        assert_eq!(pat.effective_velocity(DrumInstrument::Kick, 0), Some(0.92));
+
+        // Cycle velocity: Off -> Normal -> Accent -> Ghost -> Off
+        pat.cycle_velocity(DrumInstrument::ClosedHat, 2);
+        assert_eq!(
+            pat.get_velocity(DrumInstrument::ClosedHat, 2),
+            StepVelocity::Normal
+        );
+        assert_eq!(
+            pat.effective_velocity(DrumInstrument::ClosedHat, 2),
+            Some(0.92)
+        );
+
+        pat.cycle_velocity(DrumInstrument::ClosedHat, 2);
+        assert_eq!(
+            pat.get_velocity(DrumInstrument::ClosedHat, 2),
+            StepVelocity::Accent
+        );
+        assert_eq!(
+            pat.effective_velocity(DrumInstrument::ClosedHat, 2),
+            Some(1.22)
+        );
+
+        pat.cycle_velocity(DrumInstrument::ClosedHat, 2);
+        assert_eq!(
+            pat.get_velocity(DrumInstrument::ClosedHat, 2),
+            StepVelocity::Ghost
+        );
+        assert_eq!(
+            pat.effective_velocity(DrumInstrument::ClosedHat, 2),
+            Some(0.45)
+        );
+
+        pat.cycle_velocity(DrumInstrument::ClosedHat, 2);
+        assert_eq!(
+            pat.get_velocity(DrumInstrument::ClosedHat, 2),
+            StepVelocity::Off
+        );
+        assert_eq!(pat.effective_velocity(DrumInstrument::ClosedHat, 2), None);
+
+        // copy_bar preserves accents & ghosts
+        pat.set_velocity(DrumInstrument::Kick, 0, StepVelocity::Accent);
+        pat.set_velocity(DrumInstrument::Snare, 4, StepVelocity::Ghost);
+        pat.copy_bar(0, 1);
+        assert_eq!(
+            pat.get_velocity(DrumInstrument::Kick, 16),
+            StepVelocity::Accent
+        );
+        assert_eq!(
+            pat.get_velocity(DrumInstrument::Snare, 20),
+            StepVelocity::Ghost
+        );
+
+        // Mute & Solo precedence
+        pat.muted[DrumInstrument::Kick.index()] = true;
+        assert!(!pat.is_lane_audible(DrumInstrument::Kick));
+        assert_eq!(pat.effective_velocity(DrumInstrument::Kick, 0), None);
+        assert!(pat.is_lane_audible(DrumInstrument::Snare));
+
+        // Solo Snare -> only Snare audible (unless muted)
+        pat.muted[DrumInstrument::Kick.index()] = false;
+        pat.soloed[DrumInstrument::Snare.index()] = true;
+        assert!(pat.is_lane_audible(DrumInstrument::Snare));
+        assert!(!pat.is_lane_audible(DrumInstrument::Kick));
+        assert_eq!(pat.effective_velocity(DrumInstrument::Kick, 0), None);
+        assert_eq!(pat.effective_velocity(DrumInstrument::Snare, 4), Some(0.45));
+
+        // Muted + Soloed stays muted!
+        pat.muted[DrumInstrument::Snare.index()] = true;
+        assert!(!pat.is_lane_audible(DrumInstrument::Snare));
+
+        // clear_lane clears velocity tiers too
+        pat.clear_lane(DrumInstrument::Kick);
+        assert_eq!(pat.get_velocity(DrumInstrument::Kick, 0), StepVelocity::Off);
+        assert_eq!(pat.accent_lanes[DrumInstrument::Kick.index()], 0);
+    }
+
+    #[test]
+    fn level_registry_loads_all_act1_levels_and_enemies_from_disk() {
+        let reg = LevelRegistry::load_from_disk_or_embedded();
+        assert!(
+            reg.loaded_from_disk,
+            "Expected workspace assets/config/enemies.ron and assets/levels/*.level.ron to load from disk"
+        );
+        assert_eq!(reg.enemies.enemies.len(), 11);
+        assert_eq!(reg.levels.len(), 10);
+
+        // Verify all zones have a matching LevelDefinition with exact BPM and waves
+        for stage in Act1ZoneId::ALL_STAGES {
+            let def = reg
+                .level_for_zone(stage)
+                .unwrap_or_else(|| panic!("Missing level for {stage:?}"));
+            assert!(!def.waves.is_empty(), "{stage:?} must have >=1 wave");
+            assert!(
+                (def.bpm - stage.audio_profile().bpm).abs() < 0.01,
+                "BPM mismatch for {stage:?}"
+            );
+        }
+
+        let studio = reg
+            .level_for_zone(Act1ZoneId::NeukoellnWgStudio)
+            .expect("Studio level present");
+        assert!(studio.studio_markers.is_some());
+        assert_eq!(studio.biome, BiomeKind::WgStudio);
+
+        let stage5 = reg
+            .level_for_zone(Act1ZoneId::Stage5UBahnTunnel)
+            .expect("Stage 5 present");
+        assert!(stage5.rail_surge.is_some());
+
+        let stage8 = reg
+            .level_for_zone(Act1ZoneId::Stage8SubstationBoss)
+            .expect("Stage 8 present");
+        assert_eq!(stage8.waves[0].enemies.len(), 5);
+
+        let bside = reg
+            .level_for_zone(Act1ZoneId::BSideKottiUnderground)
+            .expect("B-Side present");
+        assert_eq!(bside.waves.len(), 5);
+
+        // Round-trip LevelDefinition and EnemyCatalog RON
+        let roundtrip_lvl = LevelDefinition::from_ron_str(&stage8.to_ron_pretty())
+            .expect("LevelDefinition RON roundtrip");
+        assert_eq!(stage8, &roundtrip_lvl);
+
+        let roundtrip_cat = EnemyCatalog::from_ron_str(&reg.enemies.to_ron_pretty())
+            .expect("EnemyCatalog RON roundtrip");
+        assert_eq!(reg.enemies, roundtrip_cat);
+    }
+
+    #[test]
+    fn level_definition_rejects_nan_bpm_and_degenerate_arena_half_size() {
+        let mut base = LevelRegistry::load_from_disk_or_embedded()
+            .level_for_zone(Act1ZoneId::Stage1SpaetiRain)
+            .expect("Stage 1 level present")
+            .clone();
+
+        // Degenerate arena_half_size (0.2, 0.2) must be rejected by from_ron_str
+        base.arena_half_size = [0.2, 0.2];
+        let degen_ron = base.try_to_ron_pretty().expect("serialize degenerate level");
+        let err_arena = LevelDefinition::from_ron_str(&degen_ron)
+            .expect_err("Expected degenerate arena_half_size to fail validation");
+        assert!(
+            err_arena.contains("arena_half_size"),
+            "Unexpected error: {err_arena}"
+        );
+
+        // NaN BPM must be rejected by from_ron_str
+        base.arena_half_size = [12.0, 8.0];
+        base.bpm = f32::NAN;
+        let nan_ron = base.try_to_ron_pretty().expect("serialize NaN BPM level");
+        let err_bpm = LevelDefinition::from_ron_str(&nan_ron)
+            .expect_err("Expected NaN bpm to fail validation");
+        assert!(err_bpm.contains("bpm"), "Unexpected error: {err_bpm}");
+
+        // EnemyCatalog rejects invalid stats
+        let mut cat = EnemyCatalog::default();
+        cat.enemies[0].max_hp = 0.0;
+        let bad_cat_ron = cat.try_to_ron_pretty().expect("serialize bad catalog");
+        assert!(EnemyCatalog::from_ron_str(&bad_cat_ron).is_err());
+    }
+
+    #[test]
+    fn write_atomic_and_save_to_path_roundtrip_without_leaving_tmp_files() {
+        let temp_dir = std::env::temp_dir().join("kraftwerk_atomic_write_test");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+
+        let level = LevelRegistry::load_from_disk_or_embedded()
+            .level_for_zone(Act1ZoneId::Stage1SpaetiRain)
+            .expect("Stage 1 level present")
+            .clone();
+        let level_path = temp_dir.join("nested").join("test_stage.level.ron");
+        level.save_to_path(&level_path).expect("atomic save level");
+        let reloaded_level = LevelDefinition::load_from_path(&level_path).expect("reload level");
+        assert_eq!(level, reloaded_level);
+
+        let enemies = EnemyCatalog::default();
+        let enemies_path = temp_dir.join("nested").join("enemies.ron");
+        enemies
+            .save_to_path(&enemies_path)
+            .expect("atomic save enemies");
+        let reloaded_enemies =
+            EnemyCatalog::load_from_path(&enemies_path).expect("reload enemies");
+        assert_eq!(enemies, reloaded_enemies);
+
+        // Overwrite via write_atomic and ensure no *.kraftwerk.tmp remains
+        let raw_path = temp_dir.join("nested").join("raw.txt");
+        crate::write_atomic(&raw_path, "first").expect("first write_atomic");
+        crate::write_atomic(&raw_path, "second").expect("second write_atomic");
+        assert_eq!(std::fs::read_to_string(&raw_path).unwrap(), "second");
+
+        for entry in std::fs::read_dir(temp_dir.join("nested")).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(
+                !name.ends_with(".kraftwerk.tmp"),
+                "Found leftover tmp file: {name}"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

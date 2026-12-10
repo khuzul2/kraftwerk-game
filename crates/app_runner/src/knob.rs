@@ -319,7 +319,7 @@ pub fn draw_filter_curve(ui: &mut Ui, cutoff_hz: f32, resonance_q: f32, width: f
     let pad_x = 6.0;
     let pad_y = 6.0;
     let plot = Rect::from_min_max(
-        Pos2::new(rect.left() + pad_x, rect.top() + pad_y),
+        Pos2::new(rect.left() + pad_x, rect.top() + 14.0),
         Pos2::new(rect.right() - pad_x, rect.bottom() - pad_y),
     );
     let f_min = 20.0_f32;
@@ -395,10 +395,10 @@ pub fn draw_filter_curve(ui: &mut Ui, cutoff_hz: f32, resonance_q: f32, width: f
     painter.circle_stroke(Pos2::new(fc_x, fc_y), 4.5, Stroke::new(1.0, NEON_CYAN));
 
     painter.text(
-        Pos2::new(rect.left() + 6.0, rect.top() + 4.0),
+        Pos2::new(rect.left() + 6.0, rect.top() + 2.5),
         Align2::LEFT_TOP,
         format!("4P LADDER  {:.0}Hz  Q{:.2}", fc, q),
-        FontId::monospace(8.5),
+        FontId::monospace(8.0),
         TEXT_MUTED,
     );
 }
@@ -421,7 +421,7 @@ pub fn draw_adsr_curve(ui: &mut Ui, env: &EnvelopeConfig, width: f32, height: f3
     let pad_x = 8.0;
     let pad_y = 8.0;
     let plot = Rect::from_min_max(
-        Pos2::new(rect.left() + pad_x, rect.top() + pad_y + 4.0),
+        Pos2::new(rect.left() + pad_x, rect.top() + 14.0),
         Pos2::new(rect.right() - pad_x, rect.bottom() - pad_y),
     );
 
@@ -493,7 +493,7 @@ pub fn draw_adsr_curve(ui: &mut Ui, env: &EnvelopeConfig, width: f32, height: f3
     }
 
     painter.text(
-        Pos2::new(rect.left() + 6.0, rect.top() + 3.0),
+        Pos2::new(rect.left() + 6.0, rect.top() + 2.5),
         Align2::LEFT_TOP,
         format!(
             "ADSR  A{:.0} D{:.0} S{:.0}% R{:.0}",
@@ -502,7 +502,7 @@ pub fn draw_adsr_curve(ui: &mut Ui, env: &EnvelopeConfig, width: f32, height: f3
             s_lvl * 100.0,
             env.release_ms
         ),
-        FontId::monospace(8.5),
+        FontId::monospace(8.0),
         TEXT_MUTED,
     );
 

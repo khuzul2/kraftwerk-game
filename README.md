@@ -27,6 +27,10 @@ kraftwerk_game/
 │   ├── roadmap.md                   # Re-baselined 20-week Act I Vertical Slice / Demo plan & locked decision log
 │   └── design-review.md             # Game design critique, implementation viability audit & decision record
 ├── assets/
+│   ├── config/                      # External global balance configs (enemies.ron) loaded at startup
+│   ├── levels/                      # External RON maps (campaign_act1.ron + studio & stage_01..08 + bside_kotti)
+│   ├── patches/                     # External .patch.ron synth cartridges
+│   ├── svg/                         # 24 analytical SVG vector rig parts & tiles
 │   └── concept_refs/                # Local mirror of canonical Google Drive concept art & model sheets
 └── .agents/
     ├── skills/
@@ -37,43 +41,52 @@ kraftwerk_game/
         └── kraftwerk-studio/        # Typed subagents: concept-artist, game-designer, workhorse, advisor
 ```
 
-*(Rust Cargo workspace crates: `crates/game_data`, `crates/engine_core`, `crates/synth_dsp`, `crates/anim_rig`, `crates/vector_render`, `crates/app_runner`.)*
+*(Rust Cargo workspace crates: `crates/game_data`, `crates/engine_core`, `crates/synth_dsp`, `crates/anim_rig`, `crates/vector_render`, `crates/app_runner`, `crates/level_editor`.)*
 
 ---
 
-## Quick Start — Play Act I
+## Quick Start — Play Act I & Design Custom Maps
+
+The standalone `dist/` folder ships **both** executables side-by-side with live editable RON config files (`dist/assets/config/enemies.ron` and `dist/assets/levels/*.level.ron`). Saving a map or enemy balance tweak in `kraftwerk_editor.exe` immediately takes effect when launching `kraftwerk.exe` — no recompilation required!
 
 ```powershell
-# Run standalone playable Act I directly:
+# Play standalone Act I (loads live configs from dist/assets/ with embedded fallback):
 .\dist\kraftwerk.exe
+
+# Launch a specific custom map directly for instant playtesting:
+.\dist\kraftwerk.exe --level .\dist\assets\levels\stage_03_altbau_hinterhof.level.ron
+
+# Launch the standalone 2:1 Isometric + Top-Down Visual Level Editor:
+.\dist\kraftwerk_editor.exe
 
 # Or build & launch from Cargo (Release build recommended for locked 120+ FPS):
 cargo run -p app_runner --release
+cargo run -p level_editor --release
 
-# Run full workspace test suite (47 tests: 8-stage progression, Beat Headroom, Piano Roll, zero-alloc 11-drum DSP, 10k-tick determinism, IK/Verlet, 24 SVGs)
+# Run full workspace test suite (65 tests across all 7 crates)
 cargo test --workspace
 
 # Run 4K / 120 FPS GPU vector + rain + particles + bloom stress benchmark
 cargo run -p vector_render --release --bin perf_bench -- --res 3840x2160 --paths 5000 --frames 60
 
-# Run full 10-screenshot automated Act I playtest session (Main Menu, Settings, Studio Drum Machine, Rotary Knobs + Piano Roll, Stages 1/4/5/8, Pause, S-Rank)
-cargo run -p app_runner -- --playtest-session target/playtest_shots
+# Run automated Act I playtest screenshot suite (Main Menu, Bitwig 4-Bar Studio DAW, Synth/Piano Roll, Upgrades, Stages 1/4/8, Custom --level)
+cargo run -p app_runner -- --playtest-session target/playtest_v2
 
-# Render headless asset or animation contact-sheet PNG previews
-cargo run -p vector_render --bin asset_preview -- --asset stage8_boss --width 1280 --height 720 --out preview.png
-cargo run -p vector_render --bin asset_preview -- --asset aoi --anim run --frames 12 --out anim_strip.png
+# Render headless Level Editor viewport snapshots (2:1 Iso or Top-Down CAD)
+cargo run -p level_editor -- --level assets/levels/stage_03_altbau_hinterhof.level.ron --editor-screenshot target/editor_shots/editor_iso_stage3.png
+cargo run -p level_editor -- --level assets/levels/stage_08_substation_boss.level.ron --topdown --editor-screenshot target/editor_shots/editor_topdown_stage8.png
 ```
 
 ### Controls (Keyboard + Mouse / Gamepad / Hardware USB-DIN MIDI)
-- **`WASD` / Arrows / Left Stick:** Move (screen-aligned 2:1 isometric)
-- **Mouse / Right Stick:** Aim on isometric ground plane
-- **`LMB` / `2` / `J`:** Slot 2 — `LEAD / ARP` (Euclidean + Turing + TB-303 slide slicer)
-- **`RMB` / `1` / `K`:** Slot 1 — `SUB / BASS` (Heavy breaker / Noise-Gate charge cannon)
-- **`Q` / `3`:** Slot 3 — `PAD / TEXTURE` (Time-dilation & regen field dome)
-- **`E` / `Shift` / `4`:** Slot 4 — `PERC / TRIGGER` (Active parry & Voice Heat vent — works even when overheated!)
-- **`Space`:** Tempo-Synced Dash | **`R`:** Half-Time Drop Overload (at 100% Crowd Resonance)
-- **`Tab`:** Cycle Rack Banks (`1/2/3`) | **`[` / `]` / Wheel:** Live Macro Cutoff | **`-` / `=`:** Live Macro Overdrive
-- **`B`:** Toggle Two-Layer Synth Workbench (`Macro Mode` + `Eurorack Patch Bay` + Base64 `.patch.ron` import/export) | **`T`:** Fire Soundcheck Test Pulse | **`F` / `Enter`:** Interact / Portals | **`F11`:** Fullscreen
+- **Neukölln WG Studio DAW (Between Stages):**
+  - **`Space`:** Play / Stop 4-bar beat & synth audition loop
+  - **`0` / `` ` ``:** Drums Track (`4-BAR` 64-step overview or `1-BAR` zoom; LMB drag paints, RMB drag erases, Shift+Click cycles velocity, `M`/`S` Mute/Solo, clickable drum audition pads)
+  - **`1`–`4`:** Switch to Synth Track (`1 SUB`, `2 LEAD`, `3 PAD`, `4 PERC`) — 4-Beat × 2-Octave Dark-Scale Piano Roll (clickable scale keys, LMB paint, RMB erase, Shift+LMB accent, Euclidean pulse generator) + Bitwig-style Base Synth Device Strip (`OSC1/OSC2`, 9 rotary knobs incl. `LFO RATE`, Filter/ADSR curves, Presets & Base64 Share)
+  - **`T`:** Fire Soundcheck Test Pulse at the holographic dummy | **`B`:** Hide / Show Studio DAW
+- **Combat Stages (Stage Lock-In Active):**
+  - **`WASD` / Arrows / Left Stick:** Move (screen-aligned 2:1 isometric) | **Mouse / Right Stick:** Aim
+  - **`RMB` / `1`:** Slot 1 — `SUB` | **`LMB` / `2`:** Slot 2 — `LEAD` | **`Q` / `3`:** Slot 3 — `PAD` | **`E` / `Shift` / `4`:** Slot 4 — `PERC` (Active Parry & Heat Vent)
+  - **`Space`:** Tempo-Synced Dash | **`R`:** Half-Time Drop Overload (at 100% Resonance) | **`Esc`:** Pause | **`F11`:** Fullscreen
 
 ---
 

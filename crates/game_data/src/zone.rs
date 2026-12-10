@@ -7,7 +7,8 @@ use crate::patch::WaveformKind;
 use crate::scale::{DarkScale, DistrictAudioProfile};
 
 /// Rewards granted upon clearing an Act I stage or B-Side challenge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(default)]
 pub struct StageReward {
     pub shards: u32,
     pub unlock_osc: Option<WaveformKind>,
@@ -366,7 +367,7 @@ impl Act1ZoneId {
             Self::Stage3AltbauHinterhof => &[
                 DialogueBeat {
                     speaker: "AOI",
-                    text: "Noise-Gate turrets ignore shallow taps. Slow the Attack envelope or punch through with Sub Accent.",
+                    text: "Noise-Gate turrets deflect shallow taps! Punch through with Sub Accent (RMB), or return to Studio to slow Attack.",
                 },
             ],
             Self::Stage4BoilerMidBoss => &[

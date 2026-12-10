@@ -7,6 +7,7 @@ members = [
     "crates/anim_rig",
     "crates/vector_render",
     "crates/app_runner",
+    "crates/level_editor",
 ]
 
 [workspace.package]

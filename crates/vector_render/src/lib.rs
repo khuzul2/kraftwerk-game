@@ -11,7 +11,9 @@ pub mod waveform;
 pub use gpu_renderer::{HeadlessGpu, RenderError, VectorGpuRenderer};
 pub use particles::{RenderEffectsConfig, VisualEffectsState};
 pub use projection::{DepthSortKey, Isometric2To1, Projection25D, RenderLayer};
-pub use scene_builder::{palette, SceneComposer, StaticEnvCache};
+pub use scene_builder::{
+    palette, preview_snapshot_from_level, studio_aware_camera, SceneComposer, StaticEnvCache,
+};
 pub use svg_assets::{SvgAsset, SvgLibrary, SvgLoadError};
 pub use waveform::{
     construct_iso_ring, construct_slide_ribbon, construct_static_glitch_slices,
@@ -216,6 +218,30 @@ mod tests {
             let (base, emit) = composer.compose(&snap, &pose, &telemetry, vp, &svg);
             assert!(!base.encoding().is_empty(), "empty base scene for {zone:?}");
             let _ = emit;
+        }
+    }
+
+    #[test]
+    fn compose_level_preview_renders_all_biomes_without_panic() {
+        use game_data::{BiomeKind, EnemyCatalog, LevelRegistry};
+
+        let svg = SvgLibrary::new().expect("SVGs load");
+        let mut composer = SceneComposer::new();
+        let vp = Vec2::new(1280.0, 720.0);
+        let iso = Isometric2To1::for_viewport(Vec2::ZERO, vp);
+        let reg = LevelRegistry::load_from_disk_or_embedded();
+        let base_level = reg.levels[0].1.clone();
+        let catalog = EnemyCatalog::default();
+
+        for biome in BiomeKind::ALL {
+            let mut lvl = base_level.clone();
+            lvl.biome = biome;
+            let (base, _emit) =
+                composer.compose_level_preview(&lvl, &catalog, None, vp, iso, &svg);
+            assert!(
+                !base.encoding().is_empty(),
+                "empty preview base scene for {biome:?}"
+            );
         }
     }
 }

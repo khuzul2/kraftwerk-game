@@ -1,0 +1,57 @@
+(
+    id: "stage_04_boiler_midboss",
+    zone_id: Stage4BoilerMidBoss,
+    stage_number: Some(4),
+    display_name: "STAGE 4 · BOILER MID-BOSS",
+    subtitle: "Mid-Boss: The Radiator Warden — Break its two-phase Altbau steam pressure rig.",
+    biome: BoilerCourtyard,
+    bpm: 130.0,
+    root_midi: 55,
+    scale: Aeolian,
+    rain_level: 0.0,
+    arena_half_size: (13.5, 9.5),
+    entry_point: (-8.5, 0.0),
+    exit_point: None,
+    studio_markers: None,
+    rail_surge: None,
+    obstacles: [
+        (kind: ConcretePillar, pos: (-3.2, -3.8), radius: 0.95),
+        (kind: ConcretePillar, pos: (-3.2, 3.8), radius: 0.95),
+    ],
+    pylons: [
+        (pos: (0.0, -5.2)),
+        (pos: (0.0, 5.2)),
+    ],
+    crates: [
+        (pos: (-5.5, -5.5), hp: 20.0, drop: BatteryHp(28.0)),
+        (pos: (-5.5, 5.5), hp: 20.0, drop: CryoHeatVent),
+    ],
+    pickups: [],
+    waves: [
+        (
+            enemies: [
+                (kind: RadiatorWardenMidBoss, pos: (5.5, 0.0)),
+                (kind: GroundHum, pos: (3.5, -4.5)),
+            ],
+        ),
+    ],
+    intel_enemies: "MID-BOSS: The Radiator Warden + Ground Hum",
+    intel_reward: "220 Shards · Osc: White/Pink Noise · Drum: Ride · B-Side Unlock",
+    dialogue: [
+        (
+            speaker: "RADIATOR WARDEN",
+            text: "PRESSURE RELIEF VALVE LOCKED // AEOLIAN 130 BPM PURGE INITIATED.",
+        ),
+        (
+            speaker: "AOI",
+            text: "The whole boiler room is resonating at 49 Hz. Ride the off-beats and vent Voice Heat on parries.",
+        ),
+    ],
+    reward: (
+        shards: 220,
+        unlock_osc: Some(Noise),
+        unlock_drum: Some(RideCymbal),
+        unlock_palette: None,
+        unlocks_b_side: true,
+    ),
+)

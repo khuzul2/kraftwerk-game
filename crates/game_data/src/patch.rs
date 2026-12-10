@@ -691,7 +691,7 @@ impl PatchCartridge {
                 fx_chain: Vec::new(),
             },
             visual_palette: VisualPalette {
-                stroke: "#00F5D4".to_string(),
+                stroke: "#FF9E2C".to_string(),
                 emissive: "#0099AA".to_string(),
             },
         };
@@ -803,7 +803,7 @@ impl PatchCartridge {
                 fx_chain: Vec::new(),
             },
             visual_palette: VisualPalette {
-                stroke: "#4B3F82".to_string(),
+                stroke: "#926CFF".to_string(),
                 emissive: "#00F5D4".to_string(),
             },
         };
@@ -852,7 +852,7 @@ impl PatchCartridge {
                     release_ms: 20.0,
                 },
                 lfo: LfoConfig {
-                    rate_hz: 0.0,
+                    rate_hz: 4.0,
                     depth: 0.0,
                     target: LfoTarget::FilterCutoff,
                 },

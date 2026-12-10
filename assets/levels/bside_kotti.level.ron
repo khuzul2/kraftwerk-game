@@ -1,0 +1,89 @@
+(
+    id: "bside_kotti",
+    zone_id: BSideKottiUnderground,
+    stage_number: None,
+    display_name: "B-SIDE · KOTTI UNDERGROUND",
+    subtitle: "Optional 5-wave 142 BPM Phrygian Dominant endurance clash beneath Kottbusser Tor.",
+    biome: KottiClub,
+    bpm: 142.0,
+    root_midi: 52,
+    scale: PhrygianDominant,
+    rain_level: 0.0,
+    arena_half_size: (13.5, 9.5),
+    entry_point: (-8.5, 0.0),
+    exit_point: Some((11.5, 0.0)),
+    studio_markers: None,
+    rail_surge: None,
+    obstacles: [
+        (kind: UBahnBeam, pos: (-2.5, -3.2), radius: 0.9),
+        (kind: UBahnBeam, pos: (2.5, 3.2), radius: 0.9),
+    ],
+    pylons: [
+        (pos: (0.0, 0.0)),
+        (pos: (5.0, -5.0)),
+    ],
+    crates: [
+        (pos: (-5.5, 5.5), hp: 20.0, drop: BatteryHp(28.0)),
+        (pos: (-5.5, -5.5), hp: 20.0, drop: CryoHeatVent),
+        (pos: (6.0, 5.5), hp: 20.0, drop: SignalShards(15)),
+    ],
+    pickups: [],
+    waves: [
+        (
+            enemies: [
+                (kind: GroundHum, pos: (4.0, -3.5)),
+                (kind: FeedbackSwarmer, pos: (5.0, 0.0)),
+                (kind: FeedbackSwarmer, pos: (5.0, 3.0)),
+                (kind: StaticGlitch, pos: (7.5, -2.5)),
+            ],
+        ),
+        (
+            enemies: [
+                (kind: HiPassDrone, pos: (5.0, -4.0)),
+                (kind: HiPassDrone, pos: (5.0, 4.0)),
+                (kind: NoiseGateTurret, pos: (7.5, 0.0)),
+            ],
+        ),
+        (
+            enemies: [
+                (kind: PhaseLinker, pos: (8.0, 0.0)),
+                (kind: SubGolemBouncer, pos: (5.5, -2.5)),
+                (kind: FeedbackSwarmer, pos: (4.5, 2.5)),
+                (kind: FeedbackSwarmer, pos: (4.5, 4.5)),
+            ],
+        ),
+        (
+            enemies: [
+                (kind: SubGolemBouncer, pos: (5.0, -3.5)),
+                (kind: SubGolemBouncer, pos: (5.0, 3.5)),
+                (kind: HiPassDrone, pos: (7.5, 0.0)),
+                (kind: NoiseGateTurret, pos: (8.5, -4.5)),
+            ],
+        ),
+        (
+            enemies: [
+                (kind: PhaseLinker, pos: (8.5, -4.0)),
+                (kind: PhaseLinker, pos: (8.5, 4.0)),
+                (kind: SubGolemBouncer, pos: (5.5, 0.0)),
+                (kind: HiPassDrone, pos: (4.5, -3.0)),
+                (kind: StaticGlitch, pos: (6.5, 3.0)),
+                (kind: FeedbackSwarmer, pos: (4.0, 0.0)),
+            ],
+        ),
+    ],
+    intel_enemies: "5-Wave Endurance Gauntlet (All Act I Archetypes)",
+    intel_reward: "300 Shards · High-BPM Mastery Rank",
+    dialogue: [
+        (
+            speaker: "KIRA / VOLT-09",
+            text: "142 BPM Phrygian Dominant under Kotti. Show me your rig doesn't clip when the room gets loud.",
+        ),
+    ],
+    reward: (
+        shards: 300,
+        unlock_osc: None,
+        unlock_drum: None,
+        unlock_palette: None,
+        unlocks_b_side: false,
+    ),
+)

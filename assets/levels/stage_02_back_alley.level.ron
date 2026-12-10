@@ -1,0 +1,64 @@
+(
+    id: "stage_02_back_alley",
+    zone_id: Stage2BackAlley,
+    stage_number: Some(2),
+    display_name: "STAGE 2 · BACK-ALLEY",
+    subtitle: "Tight brick alley swarming with Feedback Swarmers. Track fast bursts cleanly.",
+    biome: SpaetiStreet,
+    bpm: 126.0,
+    root_midi: 57,
+    scale: Hirajoshi,
+    rain_level: 0.35,
+    arena_half_size: (12.5, 8.5),
+    entry_point: (-8.5, 0.0),
+    exit_point: Some((11.0, 0.0)),
+    studio_markers: None,
+    rail_surge: None,
+    obstacles: [
+        (kind: ConcretePillar, pos: (-1.5, -2.8), radius: 0.85),
+        (kind: ConcretePillar, pos: (2.5, 2.8), radius: 0.85),
+    ],
+    pylons: [
+        (pos: (1.5, -3.5)),
+    ],
+    crates: [
+        (pos: (-4.0, -4.5), hp: 20.0, drop: BatteryHp(28.0)),
+        (pos: (4.0, 4.8), hp: 20.0, drop: SignalShards(15)),
+    ],
+    pickups: [],
+    waves: [
+        (
+            enemies: [
+                (kind: FeedbackSwarmer, pos: (4.5, -3.0)),
+                (kind: FeedbackSwarmer, pos: (5.5, 0.0)),
+                (kind: FeedbackSwarmer, pos: (4.5, 3.0)),
+                (kind: GroundHum, pos: (8.0, 0.0)),
+            ],
+        ),
+        (
+            enemies: [
+                (kind: FeedbackSwarmer, pos: (4.0, -4.0)),
+                (kind: FeedbackSwarmer, pos: (5.0, -1.5)),
+                (kind: FeedbackSwarmer, pos: (5.0, 1.5)),
+                (kind: FeedbackSwarmer, pos: (4.0, 4.0)),
+                (kind: StaticGlitch, pos: (8.5, -2.5)),
+                (kind: StaticGlitch, pos: (8.5, 2.5)),
+            ],
+        ),
+    ],
+    intel_enemies: "Ground Hum, Static Glitch, Feedback Swarmer",
+    intel_reward: "120 Shards · Drum: 808 Cowbell",
+    dialogue: [
+        (
+            speaker: "AOI",
+            text: "Feedback Swarmers echo off the wet brick. Pin them down with fast high-cutoff Lead arps.",
+        ),
+    ],
+    reward: (
+        shards: 120,
+        unlock_osc: None,
+        unlock_drum: Some(Cowbell808),
+        unlock_palette: None,
+        unlocks_b_side: false,
+    ),
+)

@@ -206,12 +206,33 @@ impl BeatGrooveTier {
     }
 }
 
+/// Per-step velocity tier for the Bitwig/Ableton-style 4-Bar Drum Machine.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StepVelocity {
+    Off,
+    Ghost,
+    Normal,
+    Accent,
+}
+
 /// 4-Bar × 16-Step (`64`-step) Drum Machine pattern stored as bitpacked `u64` lanes.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct BeatPattern {
     pub name: String,
     /// Bit `step` (`0..64`) is set iff `DrumInstrument` triggers on that 16th-note step.
     pub lanes: [u64; 11],
+    /// Bit `step` (`0..64`) is set when the step carries a 130% velocity Accent (`1.22`).
+    #[serde(default)]
+    pub accent_lanes: [u64; 11],
+    /// Bit `step` (`0..64`) is set when the step carries a 45% velocity Ghost note (`0.45`).
+    #[serde(default)]
+    pub ghost_lanes: [u64; 11],
+    /// Per-instrument DAW Mute state (`true` silences the lane).
+    #[serde(default)]
+    pub muted: [bool; 11],
+    /// Per-instrument DAW Solo state (when any lane is soloed, only soloed non-muted lanes play).
+    #[serde(default)]
+    pub soloed: [bool; 11],
 }
 
 impl Default for BeatPattern {
@@ -226,6 +247,10 @@ impl BeatPattern {
         Self {
             name: name.into(),
             lanes: [0u64; 11],
+            accent_lanes: [0u64; 11],
+            ghost_lanes: [0u64; 11],
+            muted: [false; 11],
+            soloed: [false; 11],
         }
     }
 
@@ -238,17 +263,20 @@ impl BeatPattern {
         ((self.lanes[inst.index()] >> step) & 1) != 0
     }
 
-    /// Sets or clears `inst` on `step` (`0..64`).
+    /// Sets or clears `inst` on `step` (`0..64`). Clearing also clears accent/ghost bits.
     #[inline]
     pub fn set(&mut self, inst: DrumInstrument, step: usize, on: bool) {
         if step >= BEAT_TOTAL_STEPS {
             return;
         }
+        let idx = inst.index();
         let bit = 1u64 << step;
         if on {
-            self.lanes[inst.index()] |= bit;
+            self.lanes[idx] |= bit;
         } else {
-            self.lanes[inst.index()] &= !bit;
+            self.lanes[idx] &= !bit;
+            self.accent_lanes[idx] &= !bit;
+            self.ghost_lanes[idx] &= !bit;
         }
     }
 
@@ -259,7 +287,97 @@ impl BeatPattern {
         self.set(inst, step, next);
     }
 
-    /// Copies all 11 drum lanes from `from_bar` (`0..4`) into `to_bar` (`0..4`).
+    /// Returns the `StepVelocity` tier for `inst` on `step` (`0..64`).
+    #[inline]
+    pub fn get_velocity(&self, inst: DrumInstrument, step: usize) -> StepVelocity {
+        if step >= BEAT_TOTAL_STEPS || !self.get(inst, step) {
+            return StepVelocity::Off;
+        }
+        let idx = inst.index();
+        if ((self.accent_lanes[idx] >> step) & 1) != 0 {
+            StepVelocity::Accent
+        } else if ((self.ghost_lanes[idx] >> step) & 1) != 0 {
+            StepVelocity::Ghost
+        } else {
+            StepVelocity::Normal
+        }
+    }
+
+    /// Assigns the exact `StepVelocity` tier for `inst` on `step` (`0..64`).
+    #[inline]
+    pub fn set_velocity(&mut self, inst: DrumInstrument, step: usize, vel: StepVelocity) {
+        if step >= BEAT_TOTAL_STEPS {
+            return;
+        }
+        let idx = inst.index();
+        let bit = 1u64 << step;
+        match vel {
+            StepVelocity::Off => {
+                self.lanes[idx] &= !bit;
+                self.accent_lanes[idx] &= !bit;
+                self.ghost_lanes[idx] &= !bit;
+            }
+            StepVelocity::Ghost => {
+                self.lanes[idx] |= bit;
+                self.accent_lanes[idx] &= !bit;
+                self.ghost_lanes[idx] |= bit;
+            }
+            StepVelocity::Normal => {
+                self.lanes[idx] |= bit;
+                self.accent_lanes[idx] &= !bit;
+                self.ghost_lanes[idx] &= !bit;
+            }
+            StepVelocity::Accent => {
+                self.lanes[idx] |= bit;
+                self.accent_lanes[idx] |= bit;
+                self.ghost_lanes[idx] &= !bit;
+            }
+        }
+    }
+
+    /// Cycles step velocity: `Off -> Normal -> Accent -> Ghost -> Off`.
+    #[inline]
+    pub fn cycle_velocity(&mut self, inst: DrumInstrument, step: usize) {
+        let next = match self.get_velocity(inst, step) {
+            StepVelocity::Off => StepVelocity::Normal,
+            StepVelocity::Normal => StepVelocity::Accent,
+            StepVelocity::Accent => StepVelocity::Ghost,
+            StepVelocity::Ghost => StepVelocity::Off,
+        };
+        self.set_velocity(inst, step, next);
+    }
+
+    /// Returns `true` if `inst` is audible under current Mute / Solo state.
+    /// When any lane is `soloed`, only soloed non-muted lanes play; otherwise any non-muted lane plays.
+    #[inline]
+    pub fn is_lane_audible(&self, inst: DrumInstrument) -> bool {
+        let idx = inst.index();
+        if self.muted[idx] {
+            return false;
+        }
+        if self.soloed.iter().any(|&s| s) {
+            self.soloed[idx]
+        } else {
+            true
+        }
+    }
+
+    /// Returns effective trigger velocity (`None` if Off or inaudible, `Some(0.45)` Ghost,
+    /// `Some(0.92)` Normal, `Some(1.22)` Accent).
+    #[inline]
+    pub fn effective_velocity(&self, inst: DrumInstrument, step: usize) -> Option<f32> {
+        if !self.is_lane_audible(inst) {
+            return None;
+        }
+        match self.get_velocity(inst, step) {
+            StepVelocity::Off => None,
+            StepVelocity::Ghost => Some(0.45),
+            StepVelocity::Normal => Some(0.92),
+            StepVelocity::Accent => Some(1.22),
+        }
+    }
+
+    /// Copies all 11 drum lanes (including accents & ghosts) from `from_bar` (`0..4`) into `to_bar` (`0..4`).
     pub fn copy_bar(&mut self, from_bar: usize, to_bar: usize) {
         if from_bar >= BEAT_BARS || to_bar >= BEAT_BARS || from_bar == to_bar {
             return;
@@ -268,9 +386,11 @@ impl BeatPattern {
         let dst_shift = to_bar * STEPS_PER_BAR;
         let bar_mask = 0xFFFF_u64;
 
-        for lane in &mut self.lanes {
-            let slice = (*lane >> src_shift) & bar_mask;
-            *lane = (*lane & !(bar_mask << dst_shift)) | (slice << dst_shift);
+        for bank in [&mut self.lanes, &mut self.accent_lanes, &mut self.ghost_lanes] {
+            for lane in bank {
+                let slice = (*lane >> src_shift) & bar_mask;
+                *lane = (*lane & !(bar_mask << dst_shift)) | (slice << dst_shift);
+            }
         }
     }
 
@@ -286,14 +406,19 @@ impl BeatPattern {
         }
     }
 
-    /// Clears every step on every drum lane.
+    /// Clears every step (including accents & ghosts) on every drum lane.
     pub fn clear_all(&mut self) {
         self.lanes.fill(0);
+        self.accent_lanes.fill(0);
+        self.ghost_lanes.fill(0);
     }
 
-    /// Clears every step on a single drum lane.
+    /// Clears every step (including accents & ghosts) on a single drum lane.
     pub fn clear_lane(&mut self, inst: DrumInstrument) {
-        self.lanes[inst.index()] = 0;
+        let idx = inst.index();
+        self.lanes[idx] = 0;
+        self.accent_lanes[idx] = 0;
+        self.ghost_lanes[idx] = 0;
     }
 
     /// Sums weighted hits across all 64 steps and 11 instruments.

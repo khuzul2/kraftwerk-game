@@ -2,7 +2,7 @@
 
 mod app;
 mod audio_bridge;
-mod drum_ui;
+mod daw_ui;
 mod input;
 mod knob;
 mod midi;
@@ -12,6 +12,8 @@ mod ui;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use game_data::LevelRegistry;
+
 fn main() -> ExitCode {
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
         .try_init();
@@ -20,6 +22,7 @@ fn main() -> ExitCode {
     let mut smoke_test = false;
     let mut out_path = PathBuf::from("target/previews/live_act1_smoke.png");
     let mut playtest_dir: Option<PathBuf> = None;
+    let mut level_path: Option<PathBuf> = None;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -37,18 +40,40 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             }
+            "--level" => {
+                if let Some(p) = args.next() {
+                    level_path = Some(PathBuf::from(p));
+                } else {
+                    eprintln!("--level requires a path to a .level.ron file");
+                    return ExitCode::FAILURE;
+                }
+            }
             other => {
                 eprintln!(
-                    "Unknown argument '{other}' (supported: --smoke-test --out <path> | --playtest-session <dir>)"
+                    "Unknown argument '{other}' (supported: --smoke-test --out <path> | --playtest-session <dir> | --level <path>)"
                 );
             }
         }
     }
 
+    let custom_level = if let Some(ref lp) = level_path {
+        match LevelRegistry::load_level_file(lp) {
+            Ok(lvl) => Some(lvl),
+            Err(err) => {
+                eprintln!("Failed to load level '{}': {err}", lp.display());
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
+
     let result = if let Some(dir) = playtest_dir {
         app::run_playtest_session(&dir)
     } else if smoke_test {
-        app::run_smoke_test(&out_path)
+        app::run_smoke_test(&out_path, custom_level)
+    } else if let Some(lvl) = custom_level {
+        app::KraftwerkApp::new_with_custom_level(Some(lvl)).and_then(|app| app.run())
     } else {
         app::KraftwerkApp::new().and_then(|app| app.run())
     };
@@ -68,13 +93,17 @@ mod tests {
     use super::audio_bridge::{
         command_to_dsp_message, sync_rack_to_audio, sync_settings_to_audio,
     };
+    use super::daw_ui::{
+        cycle_unlocked_stage, paint_drum_step_press, pretty_patch_name, velocity_from_stem_y,
+        DawTrack,
+    };
     use super::input::InputManager;
     use super::knob::{apply_knob_delta, format_knob_value, norm_to_value, value_to_norm};
-    use super::ui::{AppScreen, UiAction};
+    use super::ui::{AppScreen, UiAction, UiState};
     use engine_core::{AudioCommand, GameWorld, SfxKind, SimInput};
     use game_data::{
-        Act1ZoneId, BeatPattern, DrumInstrument, GameSettings, PatchCartridge, RainDensity,
-        SaveProfile,
+        Act1ZoneId, BeatPattern, DrumInstrument, GameSettings, LevelRegistry, PatchCartridge,
+        RainDensity, SaveProfile, StepVelocity,
     };
     use glam::Vec2;
     use synth_dsp::{AudioBackendMode, AudioHandle, DspMessage, DspSfx};
@@ -180,7 +209,7 @@ mod tests {
         // Update 4-bar Beat & fire Soundcheck Dummy
         let electro = BeatPattern::starter_electro_syncopated();
         session.apply_ui_actions(vec![
-            UiAction::SetBeatPattern(electro.clone()),
+            UiAction::SetBeatPattern(Box::new(electro.clone())),
             UiAction::SelectSlot(1),
             UiAction::FireSoundcheckSlot(1),
         ]);
@@ -308,5 +337,149 @@ mod tests {
         assert!(!hk_text.toggle_fullscreen);
         assert!(!hk_text.fire_workbench_test);
         assert!(hk_text.close_workbench);
+    }
+
+    #[test]
+    fn studio_daw_space_preview_track_keys_and_audition_actions() {
+        let mut session = KraftwerkSession::new_ephemeral().expect("ephemeral session init");
+        session.apply_ui_actions(vec![UiAction::ContinueCampaign]);
+        assert!(session.world.is_in_studio());
+        assert!(session.ui_state.workbench_open);
+        assert_eq!(session.ui_state.daw.track, DawTrack::Drums);
+        assert!(!session.world.snapshot().studio_preview_playing);
+
+        // Pressing Space in Studio DAW toggles studio preview without triggering Dash
+        session
+            .input
+            .handle_key_event(PhysicalKey::Code(KeyCode::Space), ElementState::Pressed, false);
+        let _ = session.step_frame(1.0 / 60.0, Vec2::new(1280.0, 720.0), false);
+        assert!(session.world.snapshot().studio_preview_playing);
+        assert!(!session.world.snapshot().player.is_dashing);
+
+        // Pressing 2 switches to Synth Track 2 (index 1); pressing 0 switches back to Drums
+        session
+            .input
+            .handle_key_event(PhysicalKey::Code(KeyCode::Digit2), ElementState::Pressed, false);
+        let _ = session.step_frame(1.0 / 60.0, Vec2::new(1280.0, 720.0), false);
+        assert_eq!(session.ui_state.daw.track, DawTrack::Synth(1));
+        assert_eq!(session.ui_state.selected_slot, 1);
+
+        session
+            .input
+            .handle_key_event(PhysicalKey::Code(KeyCode::Digit0), ElementState::Pressed, false);
+        let _ = session.step_frame(1.0 / 60.0, Vec2::new(1280.0, 720.0), false);
+        assert_eq!(session.ui_state.daw.track, DawTrack::Drums);
+
+        // Pressing Space again stops studio preview
+        session
+            .input
+            .handle_key_event(PhysicalKey::Code(KeyCode::Space), ElementState::Released, false);
+        session
+            .input
+            .handle_key_event(PhysicalKey::Code(KeyCode::Space), ElementState::Pressed, false);
+        let _ = session.step_frame(1.0 / 60.0, Vec2::new(1280.0, 720.0), false);
+        assert!(!session.world.snapshot().studio_preview_playing);
+
+        // AuditionDrum & AuditionSynthNote dispatch cleanly without panic
+        session.apply_ui_actions(vec![
+            UiAction::AuditionDrum(DrumInstrument::Kick),
+            UiAction::AuditionSynthNote {
+                slot: 1,
+                midi_note: 69,
+            },
+        ]);
+    }
+
+    #[test]
+    fn daw_velocity_painting_stem_lane_and_stage_cycling_math() {
+        let mut beat = BeatPattern::new("Test");
+        // Normal LMB press on Off step paints Normal; pressing again erases to Off
+        assert_eq!(
+            paint_drum_step_press(&mut beat, DrumInstrument::Kick, 0, false, false),
+            StepVelocity::Normal
+        );
+        assert_eq!(beat.get_velocity(DrumInstrument::Kick, 0), StepVelocity::Normal);
+
+        // Shift+LMB cycles Normal -> Accent -> Ghost -> Normal
+        assert_eq!(
+            paint_drum_step_press(&mut beat, DrumInstrument::Kick, 0, true, false),
+            StepVelocity::Accent
+        );
+        assert_eq!(
+            paint_drum_step_press(&mut beat, DrumInstrument::Kick, 0, true, false),
+            StepVelocity::Ghost
+        );
+        assert_eq!(
+            paint_drum_step_press(&mut beat, DrumInstrument::Kick, 0, true, false),
+            StepVelocity::Normal
+        );
+
+        // RMB erase sets Off
+        assert_eq!(
+            paint_drum_step_press(&mut beat, DrumInstrument::Kick, 0, false, true),
+            StepVelocity::Off
+        );
+
+        // Velocity Stem Lane Y mapping
+        assert_eq!(velocity_from_stem_y(0.05), StepVelocity::Off);
+        assert_eq!(velocity_from_stem_y(0.32), StepVelocity::Ghost);
+        assert_eq!(velocity_from_stem_y(0.65), StepVelocity::Normal);
+        assert_eq!(velocity_from_stem_y(0.95), StepVelocity::Accent);
+
+        // Unlocked stage cycling
+        assert_eq!(
+            cycle_unlocked_stage(Act1ZoneId::Stage1SpaetiRain, 3, false, 1),
+            Act1ZoneId::Stage2BackAlley
+        );
+        assert_eq!(
+            cycle_unlocked_stage(Act1ZoneId::Stage1SpaetiRain, 3, false, -1),
+            Act1ZoneId::Stage3AltbauHinterhof
+        );
+        assert_eq!(
+            cycle_unlocked_stage(Act1ZoneId::Stage8SubstationBoss, 8, true, 1),
+            Act1ZoneId::BSideKottiUnderground
+        );
+    }
+
+    #[test]
+    fn custom_level_boot_restart_and_dialogue_autofade_timer() {
+        let assets = LevelRegistry::resolve_assets_dir().expect("assets dir");
+        let lvl = LevelRegistry::load_level_file(
+            &assets.join("levels").join("stage_03_altbau_hinterhof.level.ron"),
+        )
+        .expect("stage 03 level parses");
+        let expected_name = lvl.display_name.clone();
+
+        let mut session =
+            KraftwerkSession::new_with_custom_level(Some(lvl), false).expect("custom session");
+        assert_eq!(session.ui_state.app_screen, AppScreen::InGame);
+        assert!(!session.ui_state.workbench_open);
+        let snap = session.world.snapshot();
+        assert!(snap.is_custom_level);
+        assert_eq!(snap.level_display_name, expected_name);
+
+        // RestartCurrentStage re-enters the loaded custom level
+        session.apply_ui_actions(vec![UiAction::RestartCurrentStage]);
+        assert!(session.world.snapshot().is_custom_level);
+        assert_eq!(session.world.snapshot().level_display_name, expected_name);
+
+        // Dialogue auto-fade timer advances cleanly and resets on new speaker/text
+        let mut ui = UiState::default();
+        ui.advance_dialogue_timer("AOI", "Line 1", 0.0);
+        assert_eq!(ui.dialogue_timer_secs, 0.0);
+        ui.advance_dialogue_timer("AOI", "Line 1", 5.5);
+        assert!((ui.dialogue_timer_secs - 5.5).abs() < 1e-5);
+        ui.advance_dialogue_timer("AOI", "Line 2", 0.5);
+        assert_eq!(ui.dialogue_timer_secs, 0.0);
+        assert!(!ui.dialogue_dismissed);
+    }
+
+    #[test]
+    fn pretty_patch_name_formats_internal_ids() {
+        assert_eq!(pretty_patch_name("Act1_Neukoelln_Sub"), "Neukoelln Sub");
+        assert_eq!(pretty_patch_name("Act1_Hirajoshi_Saw"), "Hirajoshi Saw");
+        assert_eq!(pretty_patch_name("Act1_Rain_Glass_Pad"), "Rain Glass Pad");
+        assert_eq!(pretty_patch_name("Act1_Transient_Square"), "Transient Square");
+        assert_eq!(pretty_patch_name("Phrygian_303_Venom"), "Phrygian 303 Venom");
     }
 }

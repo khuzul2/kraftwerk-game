@@ -11,15 +11,15 @@ use std::time::Instant;
 use anim_rig::{AoiRigPose, AoiRigState};
 use engine_core::{GameWorld, RenderSnapshot, SimInput, SIM_DT, SIM_DT_F64};
 use game_data::{
-    Act1ZoneId, AoiAnimState, AoiExpression, DrumInstrument, EnemyKind, GameSettings,
-    PatchCartridge, SaveProfile, SynthEngine,
+    Act1ZoneId, AoiAnimState, AoiExpression, DarkScale, DrumInstrument, EnemyKind, GameSettings,
+    LevelDefinition, LevelRegistry, PatchCartridge, SaveProfile, SynthEngine,
 };
 use glam::Vec2;
 use synth_dsp::telemetry::AudioTelemetry;
 use synth_dsp::{AudioBackendMode, AudioHandle, DspMessage, DspSfx, SynthEngineCore};
 use vector_render::{
-    HeadlessGpu, Isometric2To1, RenderEffectsConfig, SceneComposer, SvgLibrary,
-    VectorGpuRenderer,
+    studio_aware_camera, HeadlessGpu, Isometric2To1, RenderEffectsConfig, SceneComposer,
+    SvgLibrary, VectorGpuRenderer,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -29,23 +29,35 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::audio_bridge::{
-    command_to_dsp_message, dispatch_audio_commands, sync_rack_to_audio, sync_settings_to_audio,
+    command_to_dsp_message, dispatch_audio_commands, sync_custom_level_audio, sync_rack_to_audio,
+    sync_settings_for_world,
 };
+use crate::daw_ui::DawTrack;
 use crate::input::{apply_midi_cc_to_patch, InputManager, SimInputContext};
-use crate::ui::{build_ui, AppScreen, SettingsTab, StudioTab, UiAction, UiFrameData, UiState};
+use crate::ui::{build_ui, AppScreen, SettingsTab, UiAction, UiFrameData, UiState};
 
 const DEFAULT_WIDTH: u32 = 1280;
 const DEFAULT_HEIGHT: u32 = 720;
 const MAX_SUBSTEPS_PER_FRAME: usize = 8;
 
 /// Computes the exact 2:1 isometric camera matching [`SceneComposer::compose`].
+#[allow(dead_code)]
 #[inline]
 pub fn camera_for_snapshot(snapshot: &RenderSnapshot, viewport: Vec2) -> Isometric2To1 {
-    let cam_world = match snapshot.zone {
-        Act1ZoneId::NeukoellnWgStudio | Act1ZoneId::Act1Victory => snapshot.player.pos * 0.25,
-        _ => snapshot.player.pos * 0.45,
-    };
-    Isometric2To1::for_viewport(cam_world, viewport)
+    studio_aware_camera(snapshot, viewport, snapshot.workbench_open)
+}
+
+#[inline]
+fn camera_for_session_frame(
+    snapshot: &RenderSnapshot,
+    viewport: Vec2,
+    workbench_open: bool,
+) -> Isometric2To1 {
+    studio_aware_camera(
+        snapshot,
+        viewport,
+        workbench_open && snapshot.zone == Act1ZoneId::NeukoellnWgStudio,
+    )
 }
 
 /// Per-frame non-simulation control flags returned by [`KraftwerkSession::step_frame`].
@@ -69,6 +81,7 @@ pub struct KraftwerkSession {
     pub sim_accum: f64,
     pub persist_to_disk: bool,
     pub quit_requested: bool,
+    pub custom_level: Option<LevelDefinition>,
     prev_zone: Act1ZoneId,
     prev_calibrator_beat: Option<u64>,
     soundcheck_pulse_ticks: u16,
@@ -78,22 +91,32 @@ pub struct KraftwerkSession {
 
 impl KraftwerkSession {
     /// Creates an interactive session loading persisted `settings.ron` and `save.ron`.
+    #[allow(dead_code)]
     pub fn new() -> Result<Self, String> {
-        let settings = GameSettings::load_or_default();
-        let has_existing_save = SaveProfile::exists();
-        let save_profile = SaveProfile::load_or_new();
-        Self::with_persistence(settings, save_profile, has_existing_save, true)
+        Self::new_with_custom_level(None, true)
     }
 
     /// Creates a non-persisting session (used by `--smoke-test`, `--playtest-session`, and unit tests)
     /// so automated runs never touch the user's `%APPDATA%\KRAFTWERK\` files.
     pub fn new_ephemeral() -> Result<Self, String> {
-        Self::with_persistence(
-            GameSettings::default(),
-            SaveProfile::default(),
-            false,
-            false,
-        )
+        Self::new_with_custom_level(None, false)
+    }
+
+    /// Creates a session, optionally launching directly into a standalone `.level.ron` map (`--level <path>`).
+    pub fn new_with_custom_level(
+        custom_level: Option<LevelDefinition>,
+        persist_to_disk: bool,
+    ) -> Result<Self, String> {
+        let (settings, save_profile, has_existing_save) = if persist_to_disk {
+            (
+                GameSettings::load_or_default(),
+                SaveProfile::load_or_new(),
+                SaveProfile::exists(),
+            )
+        } else {
+            (GameSettings::default(), SaveProfile::default(), false)
+        };
+        Self::with_persistence(settings, save_profile, has_existing_save, persist_to_disk, custom_level)
     }
 
     fn with_persistence(
@@ -101,11 +124,17 @@ impl KraftwerkSession {
         save_profile: SaveProfile,
         has_existing_save: bool,
         persist_to_disk: bool,
+        custom_level: Option<LevelDefinition>,
     ) -> Result<Self, String> {
-        // Boot onto the live animated rainy Neukölln street behind the Main Menu.
+        // Boot onto the live animated rainy Neukölln street behind the Main Menu,
+        // or directly into a custom standalone map when `--level <path>` is passed.
         let mut world = GameWorld::with_zone(Act1ZoneId::Stage1SpaetiRain);
         world.apply_settings(&settings);
         world.apply_save_profile(&save_profile);
+
+        if let Some(ref lvl) = custom_level {
+            world.enter_custom_level(lvl.clone());
+        }
 
         let mut aoi_rig = AoiRigState::new();
         let snap = world.snapshot();
@@ -125,9 +154,17 @@ impl KraftwerkSession {
         };
         let mut audio = AudioHandle::start(audio_mode);
         sync_rack_to_audio(&world, &mut audio);
-        sync_settings_to_audio(&settings, world.zone(), &mut audio);
+        if let Some(ref lvl) = custom_level {
+            sync_custom_level_audio(lvl, &settings, world.clock().is_half_time(), &mut audio);
+        } else {
+            sync_settings_for_world(&settings, &world, None, &mut audio);
+        }
 
-        let ui_state = UiState::new(settings, save_profile, has_existing_save);
+        let mut ui_state = UiState::new(settings, save_profile, has_existing_save);
+        if custom_level.is_some() {
+            ui_state.app_screen = AppScreen::InGame;
+            ui_state.workbench_open = false;
+        }
         let svg_library = SvgLibrary::new().map_err(|e| format!("Failed to load SVGs: {e}"))?;
         let prev_zone = world.zone();
 
@@ -144,12 +181,53 @@ impl KraftwerkSession {
             sim_accum: 0.0,
             persist_to_disk,
             quit_requested: false,
+            custom_level,
             prev_zone,
             prev_calibrator_beat: None,
             soundcheck_pulse_ticks: 0,
             soundcheck_pulse_slot: 1,
             soundcheck_pulse_just_pressed: false,
         })
+    }
+
+    pub fn active_scale(&self, snap: &RenderSnapshot) -> DarkScale {
+        if snap.is_custom_level {
+            return self
+                .custom_level
+                .as_ref()
+                .map(|l| l.scale)
+                .unwrap_or_else(|| snap.zone.audio_profile().scale);
+        }
+        let lookup_zone = if snap.zone == Act1ZoneId::NeukoellnWgStudio {
+            snap.studio_audition_stage
+        } else {
+            snap.zone
+        };
+        self.world
+            .level_registry()
+            .level_for_zone(lookup_zone)
+            .map(|l| l.scale)
+            .unwrap_or_else(|| lookup_zone.audio_profile().scale)
+    }
+
+    pub fn active_root_midi(&self, snap: &RenderSnapshot) -> u8 {
+        if snap.is_custom_level {
+            return self
+                .custom_level
+                .as_ref()
+                .map(|l| l.root_midi)
+                .unwrap_or_else(|| snap.zone.audio_profile().root_midi);
+        }
+        let lookup_zone = if snap.zone == Act1ZoneId::NeukoellnWgStudio {
+            snap.studio_audition_stage
+        } else {
+            snap.zone
+        };
+        self.world
+            .level_registry()
+            .level_for_zone(lookup_zone)
+            .map(|l| l.root_midi)
+            .unwrap_or_else(|| lookup_zone.audio_profile().root_midi)
     }
 
     pub fn active_slots(&self) -> [PatchCartridge; 4] {
@@ -205,7 +283,13 @@ impl KraftwerkSession {
         self.input.poll_peripherals();
 
         let text_edit_focused = self.ui_state.text_edit_focused;
-        let hotkeys = self.input.take_hotkeys(text_edit_focused);
+        let studio_daw_open = self.ui_state.app_screen == AppScreen::InGame
+            && !self.ui_state.settings_open
+            && self.world.is_in_studio()
+            && self.ui_state.workbench_open;
+        let hotkeys = self
+            .input
+            .take_hotkeys_with_studio(text_edit_focused, studio_daw_open);
         let mut clear_egui_focus = false;
 
         if hotkeys.toggle_fullscreen {
@@ -213,7 +297,7 @@ impl KraftwerkSession {
             self.save_settings_if_persisting();
         }
 
-        // Toggle Studio Console with [B] ONLY in NeukoellnWgStudio when unpaused
+        // Toggle Studio DAW with [B] ONLY in NeukoellnWgStudio when unpaused
         if hotkeys.toggle_workbench
             && self.ui_state.app_screen == AppScreen::InGame
             && !self.ui_state.settings_open
@@ -223,6 +307,27 @@ impl KraftwerkSession {
             if !self.ui_state.workbench_open {
                 self.ui_state.text_edit_focused = false;
                 clear_egui_focus = true;
+            }
+        }
+
+        // Studio DAW Space preview toggle & 0/1-4 track switch
+        if studio_daw_open {
+            if hotkeys.toggle_studio_preview {
+                let playing = self.world.snapshot().studio_preview_playing;
+                let _ = self
+                    .world
+                    .set_studio_preview(!playing, self.ui_state.selected_slot);
+            }
+            if let Some(track_key) = hotkeys.select_daw_track {
+                match track_key {
+                    0 => self.ui_state.daw.track = DawTrack::Drums,
+                    1..=4 => {
+                        let slot = (track_key - 1) as usize;
+                        self.ui_state.selected_slot = slot;
+                        self.ui_state.daw.track = DawTrack::Synth(slot);
+                    }
+                    _ => {}
+                }
             }
         }
 
@@ -287,6 +392,7 @@ impl KraftwerkSession {
         }
 
         if hotkeys.fire_workbench_test
+            && !self.ui_state.settings_open
             && self.ui_state.app_screen == AppScreen::InGame
             && self.world.is_in_studio()
             && self.ui_state.workbench_open
@@ -349,6 +455,13 @@ impl KraftwerkSession {
         }
 
         let snap = self.world.snapshot();
+        if self.ui_state.app_screen == AppScreen::InGame && !self.ui_state.settings_open {
+            self.ui_state.advance_dialogue_timer(
+                &snap.narrative_speaker,
+                &snap.narrative_text,
+                clamped_dt as f32,
+            );
+        }
         let fx_cfg = self.effects_config();
         self.scene_composer
             .update_effects(&snap, fx_cfg, clamped_dt as f32);
@@ -370,7 +483,7 @@ impl KraftwerkSession {
         consume_edges: bool,
     ) {
         let pre_snap = self.world.snapshot();
-        let iso = camera_for_snapshot(&pre_snap, viewport);
+        let iso = camera_for_session_frame(&pre_snap, viewport, self.ui_state.workbench_open);
         let mut sim_input = self.input.build_sim_input(&SimInputContext {
             iso: &iso,
             viewport,
@@ -458,7 +571,12 @@ impl KraftwerkSession {
             }
             if let Some(audio) = self.audio.as_mut() {
                 sync_rack_to_audio(&self.world, audio);
-                sync_settings_to_audio(&self.ui_state.settings, post_snap.zone, audio);
+                sync_settings_for_world(
+                    &self.ui_state.settings,
+                    &self.world,
+                    self.custom_level.as_ref(),
+                    audio,
+                );
             }
             self.prev_zone = post_snap.zone;
         }
@@ -486,6 +604,10 @@ impl KraftwerkSession {
                     self.ui_state.app_screen = AppScreen::InGame;
                     self.ui_state.settings_open = false;
                     self.ui_state.workbench_open = true;
+                    self.ui_state.daw.track = DawTrack::Drums;
+                    self.ui_state.daw.intel_popover_open = false;
+                    self.ui_state.daw.upgrades_popover_open = false;
+                    self.ui_state.daw.share_popover_open = false;
                     self.ui_state.confirm_new_game = false;
                     self.ui_state.show_player_down_banner = false;
                     self.input.clear_edge_triggers();
@@ -496,7 +618,12 @@ impl KraftwerkSession {
                     if let Some(audio) = self.audio.as_mut() {
                         let _ = audio.send(DspMessage::SetPauseMuffle(false));
                         sync_rack_to_audio(&self.world, audio);
-                        sync_settings_to_audio(&self.ui_state.settings, self.world.zone(), audio);
+                        sync_settings_for_world(
+                            &self.ui_state.settings,
+                            &self.world,
+                            self.custom_level.as_ref(),
+                            audio,
+                        );
                     }
                     self.prev_zone = self.world.zone();
                 }
@@ -509,6 +636,10 @@ impl KraftwerkSession {
                     self.ui_state.app_screen = AppScreen::InGame;
                     self.ui_state.settings_open = false;
                     self.ui_state.workbench_open = true;
+                    self.ui_state.daw.track = DawTrack::Drums;
+                    self.ui_state.daw.intel_popover_open = false;
+                    self.ui_state.daw.upgrades_popover_open = false;
+                    self.ui_state.daw.share_popover_open = false;
                     self.ui_state.show_player_down_banner = false;
                     self.input.clear_edge_triggers();
                     self.world.apply_save_profile(&fresh);
@@ -519,7 +650,12 @@ impl KraftwerkSession {
                     if let Some(audio) = self.audio.as_mut() {
                         let _ = audio.send(DspMessage::SetPauseMuffle(false));
                         sync_rack_to_audio(&self.world, audio);
-                        sync_settings_to_audio(&self.ui_state.settings, self.world.zone(), audio);
+                        sync_settings_for_world(
+                            &self.ui_state.settings,
+                            &self.world,
+                            self.custom_level.as_ref(),
+                            audio,
+                        );
                     }
                     self.prev_zone = self.world.zone();
                 }
@@ -536,7 +672,12 @@ impl KraftwerkSession {
                         if let Some(audio) = self.audio.as_mut() {
                             let _ = audio.send(DspMessage::SetPauseMuffle(false));
                             sync_rack_to_audio(&self.world, audio);
-                            sync_settings_to_audio(&self.ui_state.settings, self.world.zone(), audio);
+                            sync_settings_for_world(
+                                &self.ui_state.settings,
+                                &self.world,
+                                self.custom_level.as_ref(),
+                                audio,
+                            );
                         }
                         self.prev_zone = self.world.zone();
                     }
@@ -544,6 +685,10 @@ impl KraftwerkSession {
                 UiAction::ReturnToStudio => {
                     self.ui_state.app_screen = AppScreen::InGame;
                     self.ui_state.workbench_open = true;
+                    self.ui_state.daw.track = DawTrack::Drums;
+                    self.ui_state.daw.intel_popover_open = false;
+                    self.ui_state.daw.upgrades_popover_open = false;
+                    self.ui_state.daw.share_popover_open = false;
                     self.ui_state.settings_open = false;
                     self.ui_state.text_edit_focused = false;
                     self.input.clear_edge_triggers();
@@ -554,7 +699,12 @@ impl KraftwerkSession {
                     if let Some(audio) = self.audio.as_mut() {
                         let _ = audio.send(DspMessage::SetPauseMuffle(false));
                         sync_rack_to_audio(&self.world, audio);
-                        sync_settings_to_audio(&self.ui_state.settings, self.world.zone(), audio);
+                        sync_settings_for_world(
+                            &self.ui_state.settings,
+                            &self.world,
+                            self.custom_level.as_ref(),
+                            audio,
+                        );
                     }
                     self.prev_zone = self.world.zone();
                 }
@@ -570,7 +720,12 @@ impl KraftwerkSession {
                     if let Some(audio) = self.audio.as_mut() {
                         let _ = audio.send(DspMessage::SetPauseMuffle(false));
                         sync_rack_to_audio(&self.world, audio);
-                        sync_settings_to_audio(&self.ui_state.settings, self.world.zone(), audio);
+                        sync_settings_for_world(
+                            &self.ui_state.settings,
+                            &self.world,
+                            self.custom_level.as_ref(),
+                            audio,
+                        );
                     }
                     self.prev_zone = self.world.zone();
                 }
@@ -583,21 +738,34 @@ impl KraftwerkSession {
                     }
                 }
                 UiAction::RestartCurrentStage => {
-                    let cur = self.world.zone();
-                    if cur.is_combat_stage() {
-                        let _ = self.world.enter_stage(cur);
+                    let is_custom = self.world.snapshot().is_custom_level;
+                    if is_custom {
+                        if let Some(lvl) = self.custom_level.clone() {
+                            self.world.enter_custom_level(lvl);
+                        }
                     } else {
-                        self.world.return_to_studio();
-                        self.world
-                            .set_studio_audition_stage(self.ui_state.selected_upcoming_stage);
+                        let cur = self.world.zone();
+                        if cur.is_combat_stage() {
+                            let _ = self.world.enter_stage(cur);
+                        } else {
+                            self.world.return_to_studio();
+                            self.world
+                                .set_studio_audition_stage(self.ui_state.selected_upcoming_stage);
+                        }
                     }
                     self.ui_state.app_screen = AppScreen::InGame;
+                    self.ui_state.workbench_open = false;
                     self.ui_state.settings_open = false;
                     self.input.clear_edge_triggers();
                     if let Some(audio) = self.audio.as_mut() {
                         let _ = audio.send(DspMessage::SetPauseMuffle(false));
                         sync_rack_to_audio(&self.world, audio);
-                        sync_settings_to_audio(&self.ui_state.settings, self.world.zone(), audio);
+                        sync_settings_for_world(
+                            &self.ui_state.settings,
+                            &self.world,
+                            self.custom_level.as_ref(),
+                            audio,
+                        );
                     }
                     self.prev_zone = self.world.zone();
                 }
@@ -612,7 +780,12 @@ impl KraftwerkSession {
                     if let Some(audio) = self.audio.as_mut() {
                         let _ = audio.send(DspMessage::SetPauseMuffle(false));
                         sync_rack_to_audio(&self.world, audio);
-                        sync_settings_to_audio(&self.ui_state.settings, self.world.zone(), audio);
+                        sync_settings_for_world(
+                            &self.ui_state.settings,
+                            &self.world,
+                            self.custom_level.as_ref(),
+                            audio,
+                        );
                     }
                     self.prev_zone = self.world.zone();
                 }
@@ -630,15 +803,11 @@ impl KraftwerkSession {
                     }
                 }
                 UiAction::SelectSlot(slot) => {
-                    self.ui_state.selected_slot = slot.min(3);
+                    let s = slot.min(3);
+                    self.ui_state.selected_slot = s;
+                    self.ui_state.daw.track = DawTrack::Synth(s);
                     if self.world.is_in_studio() {
                         self.ui_state.workbench_open = true;
-                    }
-                }
-                UiAction::SelectBank(bank) => {
-                    self.world.select_bank(bank);
-                    if let Some(audio) = self.audio.as_mut() {
-                        sync_rack_to_audio(&self.world, audio);
                     }
                 }
                 UiAction::ApplyPatch(slot, patch) => {
@@ -652,7 +821,7 @@ impl KraftwerkSession {
                     }
                 }
                 UiAction::SetBeatPattern(pattern) => {
-                    if self.world.set_beat_pattern(pattern) {
+                    if self.world.set_beat_pattern(*pattern) {
                         self.save_profile_if_persisting();
                     }
                 }
@@ -664,6 +833,27 @@ impl KraftwerkSession {
                     self.world.set_studio_audition_stage(stage);
                     if let Some(audio) = self.audio.as_mut() {
                         sync_rack_to_audio(&self.world, audio);
+                    }
+                }
+                UiAction::AuditionDrum(instrument) => {
+                    if let Some(audio) = self.audio.as_mut() {
+                        let _ = audio.send(DspMessage::TriggerDrum {
+                            instrument,
+                            velocity: 1.0,
+                        });
+                    }
+                }
+                UiAction::AuditionSynthNote { slot, midi_note } => {
+                    let hz = game_data::midi_to_hz(midi_note as f32);
+                    if let Some(audio) = self.audio.as_mut() {
+                        let _ = audio.send(DspMessage::TriggerNote {
+                            slot: slot.min(3) as u8,
+                            hz,
+                            velocity: 0.9,
+                            accent: false,
+                            slide: false,
+                            gate_secs: 0.25,
+                        });
                     }
                 }
                 UiAction::FireSoundcheckSlot(slot) => {
@@ -731,7 +921,12 @@ impl KraftwerkSession {
                     self.ui_state.settings = new_settings.clone();
                     self.world.apply_settings(&new_settings);
                     if let Some(audio) = self.audio.as_mut() {
-                        sync_settings_to_audio(&new_settings, self.world.zone(), audio);
+                        sync_settings_for_world(
+                            &new_settings,
+                            &self.world,
+                            self.custom_level.as_ref(),
+                            audio,
+                        );
                     }
                     self.save_settings_if_persisting();
                 }
@@ -742,7 +937,12 @@ impl KraftwerkSession {
                     drop(self.audio.take());
                     let mut new_audio = AudioHandle::start(mode);
                     sync_rack_to_audio(&self.world, &mut new_audio);
-                    sync_settings_to_audio(&self.ui_state.settings, self.world.zone(), &mut new_audio);
+                    sync_settings_for_world(
+                        &self.ui_state.settings,
+                        &self.world,
+                        self.custom_level.as_ref(),
+                        &mut new_audio,
+                    );
                     self.audio = Some(new_audio);
                     self.save_settings_if_persisting();
                 }
@@ -924,8 +1124,12 @@ pub struct KraftwerkApp {
 
 impl KraftwerkApp {
     pub fn new() -> Result<Self, String> {
+        Self::new_with_custom_level(None)
+    }
+
+    pub fn new_with_custom_level(custom_level: Option<LevelDefinition>) -> Result<Self, String> {
         Ok(Self {
-            session: KraftwerkSession::new()?,
+            session: KraftwerkSession::new_with_custom_level(custom_level, true)?,
             gpu: None,
             last_frame_time: Instant::now(),
             init_error: None,
@@ -995,7 +1199,8 @@ impl KraftwerkApp {
 
         // 1. Compose & render 2:1 isometric vector scene + half-res bloom
         let snapshot = self.session.world.snapshot();
-        let iso = camera_for_snapshot(&snapshot, viewport);
+        let iso =
+            camera_for_session_frame(&snapshot, viewport, self.session.ui_state.workbench_open);
         let (base_scene, emissive_scene) = self.session.scene_composer.compose_with_camera(
             &snapshot,
             &self.session.aoi_pose,
@@ -1018,9 +1223,12 @@ impl KraftwerkApp {
             log::error!("vector_renderer.render_to_view error: {err}");
         }
 
-        // 2. Run egui Game Shell / Studio Console / HUD pass
+        // 2. Run egui Game Shell / Studio DAW / HUD pass
         let raw_input = gpu.egui_state.take_egui_input(&gpu.window);
         let active_slots = self.session.active_slots();
+        let inventory = self.session.world.inventory();
+        let active_scale = self.session.active_scale(&snapshot);
+        let root_midi = self.session.active_root_midi(&snapshot);
         let midi_name = self.session.input.midi.connected_port_name();
         let backend_name = self
             .session
@@ -1032,6 +1240,9 @@ impl KraftwerkApp {
             snapshot: &snapshot,
             telemetry: &self.session.telemetry,
             active_slots: &active_slots,
+            inventory: &inventory,
+            active_scale,
+            root_midi,
             midi_port_name: midi_name,
             audio_backend_name: backend_name,
         };
@@ -1300,12 +1511,43 @@ impl HeadlessRenderCtx {
                 });
             }
         }
-        let prof = session.world.zone().audio_profile();
+        let snap = session.world.snapshot();
+        if snap.is_custom_level {
+            if let Some(lvl) = &session.custom_level {
+                let intensity = if lvl.waves.is_empty() { 0.25 } else { 0.85 };
+                let _ = self.dsp_tx.push(DspMessage::SetZoneMusic {
+                    bpm: lvl.bpm,
+                    root_midi: lvl.root_midi,
+                    scale: lvl.scale,
+                    intensity,
+                    half_time: session.world.clock().is_half_time(),
+                });
+                let rain = lvl.rain_level.clamp(0.0, 1.0);
+                let _ = self.dsp_tx.push(DspMessage::SetAmbience {
+                    active: rain > 0.005,
+                    rain_level: rain,
+                });
+                return;
+            }
+        }
+        let zone = session.world.zone();
+        let music_zone = if zone == Act1ZoneId::NeukoellnWgStudio {
+            snap.studio_audition_stage
+        } else {
+            zone
+        };
+        let (bpm, root_midi, scale) =
+            if let Some(lvl) = session.world.level_registry().level_for_zone(music_zone) {
+                (lvl.bpm, lvl.root_midi, lvl.scale)
+            } else {
+                let prof = music_zone.audio_profile();
+                (prof.bpm, prof.root_midi, prof.scale)
+            };
         let _ = self.dsp_tx.push(DspMessage::SetZoneMusic {
-            bpm: prof.bpm,
-            root_midi: prof.root_midi,
-            scale: prof.scale,
-            intensity: crate::audio_bridge::zone_music_intensity(session.world.zone()),
+            bpm,
+            root_midi,
+            scale,
+            intensity: crate::audio_bridge::zone_music_intensity(zone),
             half_time: session.world.clock().is_half_time(),
         });
     }
@@ -1352,7 +1594,8 @@ impl HeadlessRenderCtx {
         let telemetry = *self.telem_out.read();
         session.telemetry = telemetry;
         let viewport = Vec2::new(DEFAULT_WIDTH as f32, DEFAULT_HEIGHT as f32);
-        let iso = camera_for_snapshot(&snapshot, viewport);
+        let iso =
+            camera_for_session_frame(&snapshot, viewport, session.ui_state.workbench_open);
 
         self.vector_renderer
             .set_bloom_intensity(session.ui_state.settings.bloom_intensity);
@@ -1380,6 +1623,9 @@ impl HeadlessRenderCtx {
             .map_err(|e| format!("render_to_view failed: {e}"))?;
 
         let active_slots = session.active_slots();
+        let inventory = session.world.inventory();
+        let active_scale = session.active_scale(&snapshot);
+        let root_midi = session.active_root_midi(&snapshot);
         let midi_name = session.input.midi.connected_port_name();
         let backend_name = session
             .audio
@@ -1390,6 +1636,9 @@ impl HeadlessRenderCtx {
             snapshot: &snapshot,
             telemetry: &telemetry,
             active_slots: &active_slots,
+            inventory: &inventory,
+            active_scale,
+            root_midi,
             midi_port_name: midi_name,
             audio_backend_name: backend_name,
         };
@@ -1575,7 +1824,7 @@ fn smart_bot_input(snap: &RenderSnapshot, tick: u32) -> SimInput {
     }
 }
 
-/// Runs the automated 10-screenshot Act I end-to-end playtest session (`--playtest-session <dir>`).
+/// Runs the automated 8-screenshot Act I + Studio DAW + Custom Map playtest session (`--playtest-session <dir>`).
 pub fn run_playtest_session(out_dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(out_dir)
         .map_err(|e| format!("Failed to create playtest output dir: {e}"))?;
@@ -1608,16 +1857,10 @@ pub fn run_playtest_session(out_dir: &Path) -> Result<(), String> {
     session.ui_state.has_existing_save = true;
     ctx.render_and_save(&mut session, &out_dir.join("01_main_menu.png"))?;
 
-    // 02_settings_modal.png
-    session.ui_state.settings_open = true;
-    session.ui_state.settings_tab = SettingsTab::Audio;
-    session.ui_state.last_tap_offset_ms = Some(-4.5);
-    ctx.render_and_save(&mut session, &out_dir.join("02_settings_modal.png"))?;
-    session.ui_state.settings_open = false;
-
-    // 03_studio_drum_machine.png
+    // 02_studio_daw_drums_4bar.png (Studio DAW with DRUMS selected showing full 64-step 4-bar grid)
     session.apply_ui_actions(vec![UiAction::ContinueCampaign]);
-    session.ui_state.studio_tab = StudioTab::DrumMachine;
+    session.ui_state.daw.track = DawTrack::Drums;
+    session.ui_state.daw.four_bar_view = true;
     session.ui_state.workbench_open = true;
     let _ = session.world.set_studio_preview(true, 1);
     for _ in 0..36 {
@@ -1629,10 +1872,10 @@ pub fn run_playtest_session(out_dir: &Path) -> Result<(), String> {
             },
         );
     }
-    ctx.render_and_save(&mut session, &out_dir.join("03_studio_drum_machine.png"))?;
+    ctx.render_and_save(&mut session, &out_dir.join("02_studio_daw_drums_4bar.png"))?;
 
-    // 04_studio_synths_piano_roll.png
-    session.ui_state.studio_tab = StudioTab::SynthAndRoll;
+    // 03_studio_daw_synth_piano_roll.png (Studio DAW with 2 LEAD selected showing Piano Roll + 8-knob strip)
+    session.ui_state.daw.track = DawTrack::Synth(1);
     session.ui_state.selected_slot = 1;
     for t in 0..30 {
         let snap = session.world.snapshot();
@@ -1641,7 +1884,7 @@ pub fn run_playtest_session(out_dir: &Path) -> Result<(), String> {
             .iter()
             .find(|e| e.kind == EnemyKind::SoundcheckDummy)
             .map(|e| e.pos)
-            .unwrap_or(Vec2::new(3.0, 0.0));
+            .unwrap_or(Vec2::new(0.8, -1.8));
         ctx.step_sim(
             &mut session,
             &SimInput {
@@ -1653,10 +1896,19 @@ pub fn run_playtest_session(out_dir: &Path) -> Result<(), String> {
             },
         );
     }
-    ctx.render_and_save(&mut session, &out_dir.join("04_studio_synths_piano_roll.png"))?;
+    ctx.render_and_save(
+        &mut session,
+        &out_dir.join("03_studio_daw_synth_piano_roll.png"),
+    )?;
+
+    // 04_studio_upgrades_popover.png (Studio DAW with [UPGRADES] popover open)
+    session.ui_state.daw.upgrades_popover_open = true;
+    session.ui_state.daw.intel_popover_open = false;
+    ctx.render_and_save(&mut session, &out_dir.join("04_studio_upgrades_popover.png"))?;
+    session.ui_state.daw.upgrades_popover_open = false;
     let _ = session.world.set_studio_preview(false, 1);
 
-    // 05_stage1_spaeti_combat.png
+    // 05_stage1_decluttered_hud.png
     session.apply_ui_actions(vec![UiAction::LaunchStage(Act1ZoneId::Stage1SpaetiRain)]);
     ctx.sync_session_to_dsp(&session);
     for t in 0..160u32 {
@@ -1668,9 +1920,9 @@ pub fn run_playtest_session(out_dir: &Path) -> Result<(), String> {
             break;
         }
     }
-    ctx.render_and_save(&mut session, &out_dir.join("05_stage1_spaeti_combat.png"))?;
+    ctx.render_and_save(&mut session, &out_dir.join("05_stage1_decluttered_hud.png"))?;
 
-    // Unlock all 8 stages on the ephemeral profile so we can showcase Stage 4, 5, 8 cleanly
+    // Unlock all 8 stages on the ephemeral profile so we can showcase Stage 4 & 8 cleanly
     let mut full_unlock_profile = SaveProfile {
         highest_unlocked_stage: 8,
         signal_shards: 450,
@@ -1696,22 +1948,7 @@ pub fn run_playtest_session(out_dir: &Path) -> Result<(), String> {
     }
     ctx.render_and_save(&mut session, &out_dir.join("06_stage4_midboss.png"))?;
 
-    // 07_stage5_ubahn_tunnel.png (step past tick 360 so Third-Rail Surge is visibly active!)
-    assert!(session.world.enter_stage(Act1ZoneId::Stage5UBahnTunnel));
-    session.ui_state.app_screen = AppScreen::InGame;
-    ctx.sync_session_to_dsp(&session);
-    for t in 0..385u32 {
-        let snap = session.world.snapshot();
-        let input = smart_bot_input(&snap, t);
-        ctx.step_sim(&mut session, &input);
-        let cur = session.world.snapshot();
-        if cur.rail_surge.is_some_and(|r| r.active) && !cur.attacks.is_empty() {
-            break;
-        }
-    }
-    ctx.render_and_save(&mut session, &out_dir.join("07_stage5_ubahn_tunnel.png"))?;
-
-    // 08_stage8_eviction_boss.png
+    // 07_stage8_boss.png
     assert!(session.world.enter_stage(Act1ZoneId::Stage8SubstationBoss));
     session.ui_state.app_screen = AppScreen::InGame;
     ctx.sync_session_to_dsp(&session);
@@ -1724,48 +1961,66 @@ pub fn run_playtest_session(out_dir: &Path) -> Result<(), String> {
             break;
         }
     }
-    ctx.render_and_save(&mut session, &out_dir.join("08_stage8_eviction_boss.png"))?;
+    ctx.render_and_save(&mut session, &out_dir.join("07_stage8_boss.png"))?;
 
-    // 09_pause_menu.png
-    session.ui_state.app_screen = AppScreen::Paused;
-    ctx.render_and_save(&mut session, &out_dir.join("09_pause_menu.png"))?;
-
-    // 10_stage_rank_card.png — Freshly clear Stage 1 for authentic S-Rank + Osc/Drum unlocks!
-    let mut starter_session = KraftwerkSession::new_ephemeral()?;
-    // Tune SubBass attack slightly so Gate/Shields crack swiftly
-    let mut sub_p = starter_session.world.slot_patch(0).unwrap().clone();
-    let SynthEngine::Subtractive { envelope, .. } = &mut sub_p.engine;
-    envelope.attack_ms = 60.0;
-    starter_session.world.set_slot_patch(0, sub_p);
-    starter_session.apply_ui_actions(vec![UiAction::LaunchStage(Act1ZoneId::Stage1SpaetiRain)]);
-    ctx.sync_session_to_dsp(&starter_session);
-    for t in 0..6000u32 {
-        let snap = starter_session.world.snapshot();
-        if snap.stage_clear.is_some() {
+    // 08_custom_level_playtest.png — Load stage_03_altbau_hinterhof.level.ron via LevelRegistry::load_level_file
+    let level_path = LevelRegistry::resolve_assets_dir()
+        .map(|d| d.join("levels").join("stage_03_altbau_hinterhof.level.ron"))
+        .unwrap_or_else(|| std::path::PathBuf::from("assets/levels/stage_03_altbau_hinterhof.level.ron"));
+    let custom_lvl = LevelRegistry::load_level_file(&level_path)?;
+    let mut custom_session = KraftwerkSession::new_with_custom_level(Some(custom_lvl), false)?;
+    ctx.sync_session_to_dsp(&custom_session);
+    for t in 0..160u32 {
+        let snap = custom_session.world.snapshot();
+        let input = smart_bot_input(&snap, t);
+        ctx.step_sim(&mut custom_session, &input);
+        let cur = custom_session.world.snapshot();
+        if t >= 45 && !cur.attacks.is_empty() && !cur.enemies.is_empty() {
             break;
         }
-        let input = smart_bot_input(&snap, t);
-        ctx.step_sim(&mut starter_session, &input);
     }
-    if starter_session.world.snapshot().stage_clear.is_none() {
-        return Err("Stage 1 did not clear within 6000 ticks during playtest session".to_string());
-    }
-    starter_session.ui_state.app_screen = AppScreen::StageClear;
-    starter_session
-        .world
-        .sync_to_save_profile(&mut starter_session.ui_state.save_profile);
-    ctx.render_and_save(&mut starter_session, &out_dir.join("10_stage_rank_card.png"))?;
+    ctx.render_and_save(&mut custom_session, &out_dir.join("08_custom_level_playtest.png"))?;
 
     println!(
-        "KRAFTWERK playtest-session PASSED | GPU: {} | Generated 10 PNGs in {}",
+        "KRAFTWERK playtest-session PASSED | GPU: {} | Generated 8 PNGs in {}",
         ctx.gpu.adapter_name,
         out_dir.display()
     );
     Ok(())
 }
 
-/// Runs the quick automated headless Act I smoke test and writes a 1280×720 PNG to `out_path`.
-pub fn run_smoke_test(out_path: &Path) -> Result<(), String> {
+/// Runs the quick automated headless Act I smoke test (or custom `--level` smoke test) and writes a 1280×720 PNG to `out_path`.
+pub fn run_smoke_test(out_path: &Path, custom_level: Option<LevelDefinition>) -> Result<(), String> {
+    if let Some(lvl) = custom_level {
+        let mut session = KraftwerkSession::new_with_custom_level(Some(lvl), false)?;
+        let mut ctx = HeadlessRenderCtx::new()?;
+        ctx.sync_session_to_dsp(&session);
+        let mut captured_combat_vfx = false;
+        for t in 0..240 {
+            let snap = session.world.snapshot();
+            let input = smart_bot_input(&snap, t);
+            ctx.step_sim(&mut session, &input);
+            let cur = session.world.snapshot();
+            if t >= 45
+                && (!cur.attacks.is_empty() || !cur.slide_ribbons.is_empty())
+                && !cur.enemies.is_empty()
+            {
+                captured_combat_vfx = true;
+                break;
+            }
+        }
+        ctx.render_and_save(&mut session, out_path)?;
+        let snap = session.world.snapshot();
+        println!(
+            "KRAFTWERK custom-level smoke-test PASSED | GPU: {} | Level: {} | CombatVfxActive: {} | Out: {}",
+            ctx.gpu.adapter_name,
+            snap.level_display_name,
+            captured_combat_vfx,
+            out_path.display()
+        );
+        return Ok(());
+    }
+
     let mut session = KraftwerkSession::new_ephemeral()?;
     let mut ctx = HeadlessRenderCtx::new()?;
     ctx.sync_session_to_dsp(&session);

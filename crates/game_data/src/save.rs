@@ -183,17 +183,11 @@ impl SaveProfile {
         self.rack_banks = Some(banks);
     }
 
-    /// Serializes and writes this `SaveProfile` to `path`, creating parent directories if needed.
+    /// Serializes and writes this `SaveProfile` to `path` atomically, creating parent directories if needed.
     pub fn save_to_path(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("Failed to create save directory: {e}"))?;
-            }
-        }
         let ron_str = ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
             .map_err(|e| format!("Failed to serialize save RON: {e}"))?;
-        std::fs::write(path, ron_str).map_err(|e| format!("Failed to write save file: {e}"))
+        crate::write_atomic(path, &ron_str)
     }
 
     /// Loads `SaveProfile` from `Self::save_path()`, or creates a fresh starter profile.

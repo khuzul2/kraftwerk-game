@@ -56,12 +56,20 @@ pub struct MasterClock {
     pub just_crossed_beat: bool,
 }
 
+fn sanitize_bpm(bpm: f32) -> f32 {
+    if bpm.is_finite() {
+        bpm.clamp(40.0, 240.0)
+    } else {
+        124.0
+    }
+}
+
 impl MasterClock {
     /// Creates a new transport initialized at tick 0 with the given BPM.
     pub fn new(bpm: f32) -> Self {
         Self {
             tick: 0,
-            bpm: bpm.clamp(40.0, 240.0),
+            bpm: sanitize_bpm(bpm),
             beat_phase: 0.0,
             sixteenth_index: 0,
             bar_index: 0,
@@ -74,7 +82,7 @@ impl MasterClock {
 
     /// Updates the master BPM without resetting phase continuity.
     pub fn set_bpm(&mut self, bpm: f32) {
-        self.bpm = bpm.clamp(40.0, 240.0);
+        self.bpm = sanitize_bpm(bpm);
     }
 
     /// Current quarter-note beat index within the 4/4 bar (`0..=3`).

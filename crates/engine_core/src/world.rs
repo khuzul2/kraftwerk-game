@@ -2,10 +2,12 @@
 
 use bevy_ecs::prelude::*;
 use game_data::{
-    Act1ZoneId, AoiAnimState, AoiExpression, AoiPaletteId, BeatPattern, EnemyKind, GameSettings,
+    Act1ZoneId, AoiAnimState, AoiExpression, AoiPaletteId, BeatPattern, BiomeKind,
+    DistrictAudioProfile, EnemyKind, EnemySpawnSpec, GameSettings, LevelDefinition, LevelRegistry,
     MacroControls, PatchCartridge, SaveProfile, SlotType, StageRank, StageRankRecord, SynthEngine,
     Waveform,
 };
+pub use game_data::{ObstacleKind, SupplyDropKind};
 use glam::Vec2;
 use kurbo::{Line, Point};
 
@@ -82,6 +84,11 @@ struct Enemy {
     gate_breach_ticks: u16,
     poise: f32,
     max_poise: f32,
+    move_speed: f32,
+    attack_damage: f32,
+    attack_cooldown_ticks: u16,
+    speed_mult: f32,
+    shard_drop: u32,
     stagger_ticks: u16,
     boss_phase: u8,
     telegraph_ticks: u16,
@@ -182,14 +189,6 @@ struct PadField {
     emissive_rgba: [u8; 4],
 }
 
-/// Solid cover obstacle archetype.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ObstacleKind {
-    ConcretePillar,
-    SpaetiBollard,
-    UBahnBeam,
-}
-
 /// Solid circle obstacle that pushes player & enemies smoothly and blocks enemy bolts.
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct ArenaObstacle {
@@ -210,14 +209,6 @@ pub struct VoltagePylon {
 
 #[derive(Component, Debug, Clone, Copy)]
 struct PylonChargeMax(u16);
-
-/// Loot dropped when a `SupplyCrate` shatters.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum SupplyDropKind {
-    SignalShards(u32),
-    BatteryHp(f32),
-    CryoHeatVent,
-}
 
 /// Destructible Supply Crate placed in combat arenas.
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
@@ -457,15 +448,48 @@ struct SimState {
     rail_damage_cooldown_ticks: u16,
     phase_tethers: Vec<PhaseTetherSnapshot>,
     boss_tower_crash_done: bool,
+    level_registry: LevelRegistry,
+    active_level: Option<LevelDefinition>,
+    is_custom_level: bool,
 }
 
 impl SimState {
-    fn active_audio_profile(&self) -> game_data::DistrictAudioProfile {
-        if self.zone == Act1ZoneId::NeukoellnWgStudio {
+    fn active_audio_profile(&self) -> DistrictAudioProfile {
+        if self.zone == Act1ZoneId::NeukoellnWgStudio && !self.is_custom_level {
+            if let Some(lvl) = self.level_registry.level_for_zone(self.studio_audition_stage) {
+                return DistrictAudioProfile {
+                    bpm: lvl.bpm,
+                    root_midi: lvl.root_midi,
+                    scale: lvl.scale,
+                    label: self.studio_audition_stage.audio_profile().label,
+                };
+            }
             self.studio_audition_stage.audio_profile()
+        } else if let Some(lvl) = &self.active_level {
+            DistrictAudioProfile {
+                bpm: lvl.bpm,
+                root_midi: lvl.root_midi,
+                scale: lvl.scale,
+                label: lvl.zone_id.audio_profile().label,
+            }
         } else {
             self.zone.audio_profile()
         }
+    }
+
+    fn is_combat(&self) -> bool {
+        if self.is_custom_level {
+            self.total_waves > 0
+        } else {
+            self.zone.is_combat_stage()
+        }
+    }
+
+    fn active_biome(&self) -> BiomeKind {
+        self.active_level
+            .as_ref()
+            .map(|l| l.biome)
+            .unwrap_or(BiomeKind::WgStudio)
     }
 
     fn is_stage_unlocked(&self, zone: Act1ZoneId) -> bool {
@@ -635,6 +659,10 @@ pub struct ClockSnapshot {
 pub struct RenderSnapshot {
     pub tick: u64,
     pub zone: Act1ZoneId,
+    pub biome: BiomeKind,
+    pub level_display_name: String,
+    pub level_subtitle: String,
+    pub is_custom_level: bool,
     pub wave_index: u8,
     pub total_waves: u8,
     pub arena_half_size: Vec2,
@@ -658,8 +686,8 @@ pub struct RenderSnapshot {
     pub phase_tethers: Vec<PhaseTetherSnapshot>,
     pub visual_events: Vec<VisualEvent>,
     pub beat_modifiers: BeatModifiers,
-    pub narrative_speaker: &'static str,
-    pub narrative_text: &'static str,
+    pub narrative_speaker: String,
+    pub narrative_text: String,
     pub clock: ClockSnapshot,
     pub soundcheck: SoundcheckTelemetry,
     pub soundcheck_mode: game_data::SoundcheckMode,
@@ -689,9 +717,22 @@ impl GameWorld {
 
     /// Creates a new `GameWorld` initialized directly into a specific Act I zone.
     pub fn with_zone(initial_zone: Act1ZoneId) -> Self {
+        Self::with_registry(initial_zone, LevelRegistry::load_from_disk_or_embedded())
+    }
+
+    /// Creates a new `GameWorld` using an explicit `LevelRegistry`.
+    pub fn with_registry(initial_zone: Act1ZoneId, registry: LevelRegistry) -> Self {
         let mut ecs = World::new();
         let rack = RackState::new_act1_base();
-        let profile = initial_zone.audio_profile();
+        let profile = registry
+            .level_for_zone(initial_zone)
+            .map(|l| DistrictAudioProfile {
+                bpm: l.bpm,
+                root_midi: l.root_midi,
+                scale: l.scale,
+                label: initial_zone.audio_profile().label,
+            })
+            .unwrap_or_else(|| initial_zone.audio_profile());
         let save_profile = SaveProfile::default();
         let mut beat_engine = BeatEngine::new();
         beat_engine.sync_mix_metrics(&save_profile.beat, &save_profile.unlocked_drums);
@@ -736,6 +777,9 @@ impl GameWorld {
             rail_damage_cooldown_ticks: 0,
             phase_tethers: Vec::new(),
             boss_tower_crash_done: false,
+            level_registry: registry,
+            active_level: None,
+            is_custom_level: false,
         };
 
         ecs.insert_resource(rack);
@@ -773,6 +817,10 @@ impl GameWorld {
         let dummy_snapshot = RenderSnapshot {
             tick: 0,
             zone: initial_zone,
+            biome: BiomeKind::WgStudio,
+            level_display_name: initial_zone.display_name().to_string(),
+            level_subtitle: initial_zone.subtitle().to_string(),
+            is_custom_level: false,
             wave_index: 0,
             total_waves: 0,
             arena_half_size: Vec2::new(10.0, 7.5),
@@ -830,8 +878,8 @@ impl GameWorld {
             phase_tethers: Vec::new(),
             visual_events: Vec::new(),
             beat_modifiers: BeatModifiers::default(),
-            narrative_speaker: "",
-            narrative_text: "",
+            narrative_speaker: String::new(),
+            narrative_text: String::new(),
             clock: ClockSnapshot {
                 bpm: profile.bpm,
                 beat_phase: 0.0,
@@ -868,6 +916,23 @@ impl GameWorld {
     /// Returns the active Act I zone.
     pub fn zone(&self) -> Act1ZoneId {
         self.ecs.resource::<SimState>().zone
+    }
+
+    /// Returns the active rendering biome preset.
+    pub fn active_biome(&self) -> BiomeKind {
+        self.ecs.resource::<SimState>().active_biome()
+    }
+
+    /// Returns a read-only reference to the loaded `LevelRegistry`.
+    pub fn level_registry(&self) -> &LevelRegistry {
+        &self.ecs.resource::<SimState>().level_registry
+    }
+
+    /// Enters a custom standalone `LevelDefinition` directly (used by `--level <path>` playtesting).
+    pub fn enter_custom_level(&mut self, level: LevelDefinition) {
+        let zone = level.zone_id;
+        self.enter_level_internal(Some(level), zone, true);
+        self.refresh_snapshot();
     }
 
     /// Returns the current simulation tick.
@@ -1029,13 +1094,22 @@ impl GameWorld {
         if !stage.is_combat_stage() {
             return;
         }
-        let in_studio = {
+        let (in_studio, profile) = {
             let mut sim = self.ecs.resource_mut::<SimState>();
             sim.studio_audition_stage = stage;
-            sim.zone == Act1ZoneId::NeukoellnWgStudio
+            let prof = if let Some(lvl) = sim.level_registry.level_for_zone(stage) {
+                DistrictAudioProfile {
+                    bpm: lvl.bpm,
+                    root_midi: lvl.root_midi,
+                    scale: lvl.scale,
+                    label: stage.audio_profile().label,
+                }
+            } else {
+                stage.audio_profile()
+            };
+            (sim.zone == Act1ZoneId::NeukoellnWgStudio, prof)
         };
         if in_studio {
-            let profile = stage.audio_profile();
             self.clock.set_bpm(profile.bpm);
             self.pending_audio.push(AudioCommand::SetZoneMusic {
                 bpm: profile.bpm,
@@ -1183,8 +1257,15 @@ impl GameWorld {
 
     /// Applies user audio/accessibility/difficulty settings to the simulation world.
     pub fn apply_settings(&mut self, settings: &GameSettings) {
-        let mut sim = self.ecs.resource_mut::<SimState>();
-        sim.settings = settings.clone();
+        let rain_level = {
+            let mut sim = self.ecs.resource_mut::<SimState>();
+            sim.settings = settings.clone();
+            effective_rain_level(sim.active_level.as_ref(), sim.settings.rain_density)
+        };
+        self.pending_audio.push(AudioCommand::SetAmbience {
+            active: rain_level > 0.0,
+            rain_level,
+        });
     }
 
     /// Attempts to enter an unlocked Act I stage, B-Side, Studio, or Victory epilogue.
@@ -1204,25 +1285,13 @@ impl GameWorld {
         self.refresh_snapshot();
     }
 
-    /// Selects a quick-swap Rack Bank (`0..=2`).
-    pub fn select_bank(&mut self, bank_idx: usize) {
-        let idx = bank_idx % 3;
-        let patches: [PatchCartridge; 4] = {
-            let mut rack = self.ecs.resource_mut::<RackState>();
-            if rack.active_bank == idx {
-                return;
-            }
-            rack.active_bank = idx;
+    /// Act I uses a single focused 4-Synth Rig (Bank `0`); kept for API compatibility.
+    pub fn select_bank(&mut self, _bank_idx: usize) {
+        let mut rack = self.ecs.resource_mut::<RackState>();
+        if rack.active_bank != 0 {
+            rack.active_bank = 0;
             rack.recompile_all_act1();
-            rack.active_slots().clone()
-        };
-        for (slot, patch) in patches.into_iter().enumerate() {
-            self.pending_audio.push(AudioCommand::UpdatePatch {
-                slot,
-                patch: Box::new(patch),
-            });
         }
-        self.refresh_snapshot();
     }
 
     /// Restarts Act I cleanly in `NeukoellnWgStudio` while preserving profile unlocks.
@@ -1255,15 +1324,23 @@ impl GameWorld {
         }
 
         if was_half_time && !half_time {
-            let (zone, profile) = {
+            let (zone, profile, custom_combat) = {
                 let sim = self.ecs.resource::<SimState>();
-                (sim.zone, sim.active_audio_profile())
+                (
+                    sim.zone,
+                    sim.active_audio_profile(),
+                    sim.is_custom_level && sim.total_waves > 0,
+                )
             };
             cmds.push(AudioCommand::SetZoneMusic {
                 bpm: profile.bpm,
                 root_midi: profile.root_midi,
                 scale: profile.scale,
-                intensity: zone_music_intensity(zone),
+                intensity: if custom_combat {
+                    0.85
+                } else {
+                    zone_music_intensity(zone)
+                },
                 half_time: false,
             });
         }
@@ -1271,7 +1348,7 @@ impl GameWorld {
         if self.clock.just_crossed_beat {
             let emit_pulse = {
                 let sim = self.ecs.resource::<SimState>();
-                sim.zone.is_combat_stage()
+                sim.is_combat()
                     || (sim.zone == Act1ZoneId::NeukoellnWgStudio && sim.studio_preview_playing)
             };
             if emit_pulse {
@@ -1299,9 +1376,11 @@ impl GameWorld {
             let (is_studio_preview, studio_slot, is_combat) = {
                 let sim = self.ecs.resource::<SimState>();
                 (
-                    sim.zone == Act1ZoneId::NeukoellnWgStudio && sim.studio_preview_playing,
+                    sim.zone == Act1ZoneId::NeukoellnWgStudio
+                        && !sim.is_custom_level
+                        && sim.studio_preview_playing,
                     sim.studio_preview_slot,
-                    sim.zone.is_combat_stage(),
+                    sim.is_combat(),
                 )
             };
 
@@ -1364,18 +1443,8 @@ impl GameWorld {
         // Apply BeatPulseEvents combat juice
         self.apply_beat_pulses(beat_pulses, &mut cmds);
 
-        // Bank quick-swap
-        if input.bank_next_pressed {
-            let next_bank = (self.ecs.resource::<RackState>().active_bank + 1) % 3;
-            self.select_bank(next_bank);
-            cmds.append(&mut self.pending_audio);
-            let pos = self.player_pos();
-            self.spawn_floating_text(
-                pos + Vec2::new(0.0, 1.1),
-                format!("BANK {}", next_bank + 1),
-                [0, 245, 212, 255],
-            );
-        }
+        // Act I focuses on 1 4-Synth Rig (no accidental mid-combat Tab bank swap).
+        let _ = input.bank_next_pressed;
 
         // Macro adjustments only permitted in Studio (Stage Lock-In!)
         if self.is_in_studio() && input.macro_cutoff_delta.abs() > 1e-4 {
@@ -1433,7 +1502,7 @@ impl GameWorld {
 
     fn apply_beat_pulses(&mut self, pulses: BeatPulseEvents, cmds: &mut Vec<AudioCommand>) {
         let player_pos = self.player_pos();
-        let is_combat = self.ecs.resource::<SimState>().zone.is_combat_stage();
+        let is_combat = self.ecs.resource::<SimState>().is_combat();
 
         if pulses.kick_ring {
             self.push_visual_event(VisualEvent::BeatRing {
@@ -1593,12 +1662,35 @@ impl GameWorld {
             })
             .collect();
 
-        let beats = sim.zone.dialogue_beats();
-        let (speaker, text) = if beats.is_empty() {
-            ("", "")
+        let (speaker, text) = if let Some(lvl) = &sim.active_level {
+            if lvl.dialogue.is_empty() {
+                (String::new(), String::new())
+            } else {
+                let beat = &lvl.dialogue[sim.dialogue_index % lvl.dialogue.len()];
+                (beat.speaker.clone(), beat.text.clone())
+            }
         } else {
-            let beat = &beats[sim.dialogue_index % beats.len()];
-            (beat.speaker, beat.text)
+            let beats = sim.zone.dialogue_beats();
+            if beats.is_empty() {
+                (String::new(), String::new())
+            } else {
+                let beat = &beats[sim.dialogue_index % beats.len()];
+                (beat.speaker.to_string(), beat.text.to_string())
+            }
+        };
+
+        let (biome, level_display_name, level_subtitle) = if let Some(lvl) = &sim.active_level {
+            (
+                lvl.biome,
+                lvl.display_name.clone(),
+                lvl.subtitle.clone(),
+            )
+        } else {
+            (
+                BiomeKind::WgStudio,
+                sim.zone.display_name().to_string(),
+                sim.zone.subtitle().to_string(),
+            )
         };
 
         let soundcheck = self.compute_soundcheck_telemetry(&enemies);
@@ -1606,6 +1698,10 @@ impl GameWorld {
         self.cached_snapshot = RenderSnapshot {
             tick: self.clock.tick,
             zone: sim.zone,
+            biome,
+            level_display_name,
+            level_subtitle,
+            is_custom_level: sim.is_custom_level,
             wave_index: sim.wave_index,
             total_waves: sim.total_waves,
             arena_half_size: sim.arena_half_size,
@@ -1746,7 +1842,23 @@ impl GameWorld {
     }
 
     fn enter_zone(&mut self, zone: Act1ZoneId) {
-        log::debug!("Entering Act I zone: {:?}", zone);
+        let level = self
+            .ecs
+            .resource::<SimState>()
+            .level_registry
+            .level_for_zone(zone)
+            .cloned();
+        self.enter_level_internal(level, zone, false);
+    }
+
+    fn enter_level_internal(
+        &mut self,
+        level: Option<LevelDefinition>,
+        fallback_zone: Act1ZoneId,
+        is_custom: bool,
+    ) {
+        let zone = level.as_ref().map(|l| l.zone_id).unwrap_or(fallback_zone);
+        log::debug!("Entering zone: {:?} (custom={})", zone, is_custom);
         let to_despawn: Vec<Entity> = self
             .ecs
             .query_filtered::<Entity, Or<(
@@ -1766,20 +1878,35 @@ impl GameWorld {
             self.ecs.despawn(e);
         }
 
-        let profile = if zone == Act1ZoneId::NeukoellnWgStudio {
-            self.ecs
-                .resource::<SimState>()
-                .studio_audition_stage
-                .audio_profile()
+        let profile = if zone == Act1ZoneId::NeukoellnWgStudio && !is_custom {
+            let sim = self.ecs.resource::<SimState>();
+            if let Some(aud_lvl) = sim.level_registry.level_for_zone(sim.studio_audition_stage) {
+                DistrictAudioProfile {
+                    bpm: aud_lvl.bpm,
+                    root_midi: aud_lvl.root_midi,
+                    scale: aud_lvl.scale,
+                    label: sim.studio_audition_stage.audio_profile().label,
+                }
+            } else {
+                sim.studio_audition_stage.audio_profile()
+            }
+        } else if let Some(ref lvl) = level {
+            DistrictAudioProfile {
+                bpm: lvl.bpm,
+                root_midi: lvl.root_midi,
+                scale: lvl.scale,
+                label: zone.audio_profile().label,
+            }
         } else {
             zone.audio_profile()
         };
         self.clock.set_bpm(profile.bpm);
         self.clock.half_time_remaining = 0.0;
 
-        let (soundcheck_mode, max_hp) = {
+        let (soundcheck_mode, max_hp, spawn_pos, rain_level, is_combat) = {
             let mut sim = self.ecs.resource_mut::<SimState>();
             sim.zone = zone;
+            sim.is_custom_level = is_custom;
             sim.wave_index = 1;
             sim.zone_ticks = 0;
             sim.dialogue_index = 0;
@@ -1797,74 +1924,48 @@ impl GameWorld {
             sim.stage_cleared = false;
             sim.stage_clear_summary = None;
             sim.boss_tower_crash_done = false;
-            if zone.is_combat_stage() {
+
+            let spawn_pos = if let Some(ref lvl) = level {
+                sim.total_waves = lvl.waves.len().min(u8::MAX as usize) as u8;
+                sim.arena_half_size = Vec2::new(
+                    sanitize_arena_half(lvl.arena_half_size[0], 10.0),
+                    sanitize_arena_half(lvl.arena_half_size[1], 7.5),
+                );
+                sim.portal_pos = lvl.exit_point.map(sanitize_vec2_arr);
+                sim.portal_open = lvl.waves.is_empty() && sim.portal_pos.is_some();
+                sim.workbench_pos = lvl
+                    .studio_markers
+                    .map(|m| sanitize_vec2_arr(m.workbench_pos));
+                sim.eviction_notice_pos = lvl
+                    .studio_markers
+                    .map(|m| sanitize_vec2_arr(m.eviction_notice_pos));
+                sanitize_vec2_arr(lvl.entry_point)
+            } else {
+                sim.total_waves = 0;
+                sim.arena_half_size = Vec2::new(10.0, 7.5);
+                sim.portal_pos = None;
+                sim.portal_open = false;
+                sim.workbench_pos = None;
+                sim.eviction_notice_pos = None;
+                Vec2::ZERO
+            };
+
+            let rain = effective_rain_level(level.as_ref(), sim.settings.rain_density);
+            sim.active_level = level.clone();
+            let combat = sim.is_combat();
+            if combat {
                 sim.studio_preview_playing = false;
             }
 
-            match zone {
-                Act1ZoneId::NeukoellnWgStudio => {
-                    sim.total_waves = 0;
-                    sim.arena_half_size = Vec2::new(10.0, 7.5);
-                    sim.portal_pos = Some(Vec2::new(4.2, -1.6));
-                    sim.portal_open = true;
-                    sim.workbench_pos = Some(Vec2::new(-1.8, -3.2));
-                    sim.eviction_notice_pos = Some(Vec2::new(2.2, -2.8));
-                }
-                Act1ZoneId::Stage1SpaetiRain | Act1ZoneId::Stage2BackAlley => {
-                    sim.total_waves = 2;
-                    sim.arena_half_size = Vec2::new(12.5, 8.5);
-                    sim.portal_pos = Some(Vec2::new(11.0, 0.0));
-                    sim.portal_open = false;
-                    sim.workbench_pos = None;
-                    sim.eviction_notice_pos = None;
-                }
-                Act1ZoneId::Stage3AltbauHinterhof
-                | Act1ZoneId::Stage5UBahnTunnel
-                | Act1ZoneId::Stage6RelayPerimeter
-                | Act1ZoneId::Stage7SwitchyardGauntlet => {
-                    sim.total_waves = 3;
-                    sim.arena_half_size = Vec2::new(13.0, 9.0);
-                    sim.portal_pos = Some(Vec2::new(11.5, 0.0));
-                    sim.portal_open = false;
-                    sim.workbench_pos = None;
-                    sim.eviction_notice_pos = None;
-                }
-                Act1ZoneId::Stage4BoilerMidBoss | Act1ZoneId::Stage8SubstationBoss => {
-                    sim.total_waves = 1;
-                    sim.arena_half_size = Vec2::new(13.5, 9.5);
-                    sim.portal_pos = None;
-                    sim.portal_open = false;
-                    sim.workbench_pos = None;
-                    sim.eviction_notice_pos = None;
-                }
-                Act1ZoneId::BSideKottiUnderground => {
-                    sim.total_waves = 5;
-                    sim.arena_half_size = Vec2::new(13.5, 9.5);
-                    sim.portal_pos = Some(Vec2::new(11.5, 0.0));
-                    sim.portal_open = false;
-                    sim.workbench_pos = None;
-                    sim.eviction_notice_pos = None;
-                }
-                Act1ZoneId::Act1Victory => {
-                    sim.total_waves = 0;
-                    sim.arena_half_size = Vec2::new(10.0, 7.5);
-                    sim.portal_pos = None;
-                    sim.portal_open = false;
-                    sim.workbench_pos = None;
-                    sim.eviction_notice_pos = None;
-                }
-            }
             (
                 sim.soundcheck_mode,
                 100.0 + sim.profile.upgrades.max_hp_bonus(),
+                spawn_pos,
+                rain,
+                combat,
             )
         };
 
-        let spawn_pos = match zone {
-            Act1ZoneId::NeukoellnWgStudio => Vec2::new(-1.2, -1.0),
-            z if z.is_combat_stage() => Vec2::new(-8.5, 0.0),
-            _ => Vec2::ZERO,
-        };
         if let Some(mut p) = self.ecs.query::<&mut Player>().iter_mut(&mut self.ecs).next() {
             p.pos = spawn_pos;
             p.vel = Vec2::ZERO;
@@ -1888,10 +1989,10 @@ impl GameWorld {
             rack.slot_cooldown_ticks = [0; 4];
         }
 
-        // Spawn zone fixtures (obstacles, pylons, crates) and initial wave
-        match zone {
-            Act1ZoneId::NeukoellnWgStudio => {
-                let dummy_id = self.spawn_enemy(EnemyKind::SoundcheckDummy, Vec2::new(0.8, -1.8));
+        if let Some(lvl) = level {
+            if let Some(markers) = lvl.studio_markers {
+                let dummy_id =
+                    self.spawn_enemy(EnemyKind::SoundcheckDummy, Vec2::from_array(markers.dummy_pos));
                 if let Some((_, mut e)) = self
                     .ecs
                     .query::<(&SimId, &mut Enemy)>()
@@ -1901,110 +2002,42 @@ impl GameWorld {
                     Self::apply_soundcheck_mode_to_dummy(&mut e, soundcheck_mode);
                 }
             }
-            Act1ZoneId::Stage1SpaetiRain => {
-                self.spawn_obstacle(ObstacleKind::SpaetiBollard, Vec2::new(-2.0, -3.5), 0.7);
-                self.spawn_obstacle(ObstacleKind::SpaetiBollard, Vec2::new(2.0, 3.5), 0.7);
-                self.spawn_pylon(Vec2::new(0.0, 0.0));
-                self.spawn_crate(Vec2::new(-3.5, 4.5), SupplyDropKind::SignalShards(15));
-                self.spawn_wave_for_zone(zone, 1);
+
+            for obs in &lvl.obstacles {
+                self.spawn_obstacle(obs.kind, Vec2::from_array(obs.pos), obs.radius);
             }
-            Act1ZoneId::Stage2BackAlley => {
-                self.spawn_obstacle(ObstacleKind::ConcretePillar, Vec2::new(-1.5, -2.8), 0.85);
-                self.spawn_obstacle(ObstacleKind::ConcretePillar, Vec2::new(2.5, 2.8), 0.85);
-                self.spawn_pylon(Vec2::new(1.5, -3.5));
-                self.spawn_crate(Vec2::new(-4.0, -4.5), SupplyDropKind::BatteryHp(28.0));
-                self.spawn_crate(Vec2::new(4.0, 4.8), SupplyDropKind::SignalShards(15));
-                self.spawn_wave_for_zone(zone, 1);
+            for pylon in &lvl.pylons {
+                self.spawn_pylon(Vec2::from_array(pylon.pos));
             }
-            Act1ZoneId::Stage3AltbauHinterhof => {
-                self.spawn_obstacle(ObstacleKind::ConcretePillar, Vec2::new(-2.0, -3.2), 0.9);
-                self.spawn_obstacle(ObstacleKind::ConcretePillar, Vec2::new(-2.0, 3.2), 0.9);
-                self.spawn_obstacle(ObstacleKind::SpaetiBollard, Vec2::new(3.5, 0.0), 0.75);
-                self.spawn_pylon(Vec2::new(0.5, -4.2));
-                self.spawn_pylon(Vec2::new(0.5, 4.2));
-                self.spawn_crate(Vec2::new(-4.5, 4.8), SupplyDropKind::CryoHeatVent);
-                self.spawn_crate(Vec2::new(5.5, -5.0), SupplyDropKind::SignalShards(15));
-                self.spawn_wave_for_zone(zone, 1);
+            for cr in &lvl.crates {
+                self.spawn_crate(Vec2::from_array(cr.pos), cr.hp, cr.drop);
             }
-            Act1ZoneId::Stage4BoilerMidBoss => {
-                self.spawn_obstacle(ObstacleKind::ConcretePillar, Vec2::new(-3.2, -3.8), 0.95);
-                self.spawn_obstacle(ObstacleKind::ConcretePillar, Vec2::new(-3.2, 3.8), 0.95);
-                self.spawn_pylon(Vec2::new(0.0, -5.2));
-                self.spawn_pylon(Vec2::new(0.0, 5.2));
-                self.spawn_crate(Vec2::new(-5.5, -5.5), SupplyDropKind::BatteryHp(28.0));
-                self.spawn_crate(Vec2::new(-5.5, 5.5), SupplyDropKind::CryoHeatVent);
-                self.spawn_wave_for_zone(zone, 1);
+            for pk in &lvl.pickups {
+                self.spawn_pickup(
+                    Vec2::from_array(pk.pos),
+                    PickupKind::Cartridge(pk.cartridge_index),
+                    pk.label.clone(),
+                );
             }
-            Act1ZoneId::Stage5UBahnTunnel => {
-                self.spawn_obstacle(ObstacleKind::UBahnBeam, Vec2::new(-2.5, 0.0), 0.85);
-                self.spawn_obstacle(ObstacleKind::UBahnBeam, Vec2::new(3.5, 0.0), 0.85);
-                self.spawn_pylon(Vec2::new(0.5, -5.0));
-                self.spawn_crate(Vec2::new(-4.5, 5.2), SupplyDropKind::SignalShards(15));
-                self.spawn_crate(Vec2::new(5.0, -5.4), SupplyDropKind::BatteryHp(28.0));
-                self.spawn_wave_for_zone(zone, 1);
+            if !lvl.waves.is_empty() {
+                self.spawn_wave_for_active_level(1);
             }
-            Act1ZoneId::Stage6RelayPerimeter => {
-                self.spawn_obstacle(ObstacleKind::ConcretePillar, Vec2::new(-2.0, -3.5), 0.9);
-                self.spawn_obstacle(ObstacleKind::ConcretePillar, Vec2::new(-2.0, 3.5), 0.9);
-                self.spawn_pylon(Vec2::new(1.5, 0.0));
-                self.spawn_pylon(Vec2::new(6.0, -4.5));
-                self.spawn_crate(Vec2::new(-5.0, -5.0), SupplyDropKind::CryoHeatVent);
-                self.spawn_crate(Vec2::new(2.0, 5.5), SupplyDropKind::SignalShards(15));
-                self.spawn_wave_for_zone(zone, 1);
-            }
-            Act1ZoneId::Stage7SwitchyardGauntlet => {
-                self.spawn_obstacle(ObstacleKind::UBahnBeam, Vec2::new(-2.5, -3.6), 0.9);
-                self.spawn_obstacle(ObstacleKind::UBahnBeam, Vec2::new(-2.5, 3.6), 0.9);
-                self.spawn_obstacle(ObstacleKind::ConcretePillar, Vec2::new(3.2, 0.0), 0.9);
-                self.spawn_pylon(Vec2::new(0.0, -5.2));
-                self.spawn_pylon(Vec2::new(0.0, 5.2));
-                self.spawn_crate(Vec2::new(-5.5, 5.4), SupplyDropKind::BatteryHp(28.0));
-                self.spawn_crate(Vec2::new(-5.5, -5.4), SupplyDropKind::CryoHeatVent);
-                self.spawn_wave_for_zone(zone, 1);
-            }
-            Act1ZoneId::Stage8SubstationBoss => {
-                self.spawn_obstacle(ObstacleKind::ConcretePillar, Vec2::new(-3.6, -3.5), 0.95);
-                self.spawn_obstacle(ObstacleKind::ConcretePillar, Vec2::new(-3.6, 3.5), 0.95);
-                self.spawn_pylon(Vec2::new(0.0, -5.6));
-                self.spawn_pylon(Vec2::new(0.0, 5.6));
-                self.spawn_crate(Vec2::new(-6.0, -5.8), SupplyDropKind::BatteryHp(28.0));
-                self.spawn_crate(Vec2::new(-6.0, 5.8), SupplyDropKind::CryoHeatVent);
-                self.spawn_wave_for_zone(zone, 1);
-            }
-            Act1ZoneId::BSideKottiUnderground => {
-                self.spawn_obstacle(ObstacleKind::UBahnBeam, Vec2::new(-2.5, -3.2), 0.9);
-                self.spawn_obstacle(ObstacleKind::UBahnBeam, Vec2::new(2.5, 3.2), 0.9);
-                self.spawn_pylon(Vec2::new(0.0, 0.0));
-                self.spawn_pylon(Vec2::new(5.0, -5.0));
-                self.spawn_crate(Vec2::new(-5.5, 5.5), SupplyDropKind::BatteryHp(28.0));
-                self.spawn_crate(Vec2::new(-5.5, -5.5), SupplyDropKind::CryoHeatVent);
-                self.spawn_crate(Vec2::new(6.0, 5.5), SupplyDropKind::SignalShards(15));
-                self.spawn_wave_for_zone(zone, 1);
-            }
-            Act1ZoneId::Act1Victory => {}
         }
 
-        let is_rain = matches!(
-            zone,
-            Act1ZoneId::NeukoellnWgStudio
-                | Act1ZoneId::Stage1SpaetiRain
-                | Act1ZoneId::Stage2BackAlley
-                | Act1ZoneId::Stage3AltbauHinterhof
-        );
         self.pending_audio.push(AudioCommand::SetAmbience {
-            active: is_rain,
-            rain_level: if zone == Act1ZoneId::Stage1SpaetiRain {
-                0.75
-            } else {
-                0.35
-            },
+            active: rain_level > 0.0,
+            rain_level,
         });
 
         self.pending_audio.push(AudioCommand::SetZoneMusic {
             bpm: profile.bpm,
             root_midi: profile.root_midi,
             scale: profile.scale,
-            intensity: zone_music_intensity(zone),
+            intensity: if is_custom && is_combat {
+                0.85
+            } else {
+                zone_music_intensity(zone)
+            },
             half_time: false,
         });
     }
@@ -2044,12 +2077,18 @@ impl GameWorld {
 
     fn spawn_obstacle(&mut self, kind: ObstacleKind, pos: Vec2, radius: f32) {
         let id = self.next_id();
+        let safe_pos = sanitize_vec2(pos);
+        let safe_radius = if radius.is_finite() {
+            radius.max(0.1)
+        } else {
+            0.5
+        };
         self.ecs.spawn((
             SimId(id),
             ArenaObstacle {
                 id,
-                pos,
-                radius,
+                pos: safe_pos,
+                radius: safe_radius,
                 kind,
             },
         ));
@@ -2072,14 +2111,15 @@ impl GameWorld {
         ));
     }
 
-    fn spawn_crate(&mut self, pos: Vec2, drop: SupplyDropKind) {
+    fn spawn_crate(&mut self, pos: Vec2, hp: f32, drop: SupplyDropKind) {
         let id = self.next_id();
+        let safe_hp = if hp.is_finite() { hp.max(1.0) } else { 20.0 };
         self.ecs.spawn((
             SimId(id),
             SupplyCrate {
                 id,
-                pos,
-                hp: 20.0,
+                pos: sanitize_vec2(pos),
+                hp: safe_hp,
                 drop,
             },
         ));
@@ -2090,207 +2130,84 @@ impl GameWorld {
         self.ecs.spawn((SimId(id), WorldPickup { pos, kind, label }));
     }
 
-    fn spawn_wave_for_zone(&mut self, zone: Act1ZoneId, wave: u8) {
-        match (zone, wave) {
-            // Stage 1: Späti Rain
-            (Act1ZoneId::Stage1SpaetiRain, 1) => {
-                self.spawn_enemy(EnemyKind::GroundHum, Vec2::new(3.0, -3.5));
-                self.spawn_enemy(EnemyKind::GroundHum, Vec2::new(3.5, 3.5));
-                self.spawn_enemy(EnemyKind::StaticGlitch, Vec2::new(7.5, -2.0));
-                self.spawn_enemy(EnemyKind::StaticGlitch, Vec2::new(7.5, 2.5));
-            }
-            (Act1ZoneId::Stage1SpaetiRain, 2) => {
-                self.spawn_enemy(EnemyKind::GroundHum, Vec2::new(4.2, -2.5));
-                self.spawn_enemy(EnemyKind::GroundHum, Vec2::new(4.2, 2.5));
-                self.spawn_enemy(EnemyKind::StaticGlitch, Vec2::new(7.0, 0.0));
-                self.spawn_enemy(EnemyKind::FeedbackSwarmer, Vec2::new(8.5, -3.2));
-                self.spawn_enemy(EnemyKind::FeedbackSwarmer, Vec2::new(8.5, 3.2));
-            }
+    fn spawn_wave_for_active_level(&mut self, wave: u8) {
+        let wave_idx = (wave as usize).saturating_sub(1);
+        let specs: Vec<EnemySpawnSpec> = self
+            .ecs
+            .resource::<SimState>()
+            .active_level
+            .as_ref()
+            .and_then(|l| l.waves.get(wave_idx))
+            .map(|w| w.enemies.clone())
+            .unwrap_or_default();
 
-            // Stage 2: Back-Alley (Feedback Swarmers)
-            (Act1ZoneId::Stage2BackAlley, 1) => {
-                self.spawn_enemy(EnemyKind::FeedbackSwarmer, Vec2::new(4.5, -3.0));
-                self.spawn_enemy(EnemyKind::FeedbackSwarmer, Vec2::new(5.5, 0.0));
-                self.spawn_enemy(EnemyKind::FeedbackSwarmer, Vec2::new(4.5, 3.0));
-                self.spawn_enemy(EnemyKind::GroundHum, Vec2::new(8.0, 0.0));
-            }
-            (Act1ZoneId::Stage2BackAlley, 2) => {
-                self.spawn_enemy(EnemyKind::FeedbackSwarmer, Vec2::new(4.0, -4.0));
-                self.spawn_enemy(EnemyKind::FeedbackSwarmer, Vec2::new(5.0, -1.5));
-                self.spawn_enemy(EnemyKind::FeedbackSwarmer, Vec2::new(5.0, 1.5));
-                self.spawn_enemy(EnemyKind::FeedbackSwarmer, Vec2::new(4.0, 4.0));
-                self.spawn_enemy(EnemyKind::StaticGlitch, Vec2::new(8.5, -2.5));
-                self.spawn_enemy(EnemyKind::StaticGlitch, Vec2::new(8.5, 2.5));
-            }
-
-            // Stage 3: Altbau Hinterhof (Noise-Gate Turrets + Courtyard)
-            (Act1ZoneId::Stage3AltbauHinterhof, 1) => {
-                self.spawn_enemy(EnemyKind::NoiseGateTurret, Vec2::new(6.5, 0.0));
-                self.spawn_enemy(EnemyKind::GroundHum, Vec2::new(3.5, -3.5));
-                self.spawn_enemy(EnemyKind::StaticGlitch, Vec2::new(7.5, 3.8));
-            }
-            (Act1ZoneId::Stage3AltbauHinterhof, 2) => {
-                self.spawn_enemy(EnemyKind::NoiseGateTurret, Vec2::new(6.5, -4.0));
-                self.spawn_enemy(EnemyKind::NoiseGateTurret, Vec2::new(6.5, 4.0));
-                self.spawn_enemy(EnemyKind::FeedbackSwarmer, Vec2::new(4.0, -1.5));
-                self.spawn_enemy(EnemyKind::FeedbackSwarmer, Vec2::new(4.0, 1.5));
-                self.spawn_enemy(EnemyKind::FeedbackSwarmer, Vec2::new(7.5, 0.0));
-            }
-            (Act1ZoneId::Stage3AltbauHinterhof, 3) => {
-                self.spawn_enemy(EnemyKind::NoiseGateTurret, Vec2::new(8.0, -3.0));
-                self.spawn_enemy(EnemyKind::NoiseGateTurret, Vec2::new(8.0, 3.0));
-                self.spawn_enemy(EnemyKind::GroundHum, Vec2::new(4.0, -3.5));
-                self.spawn_enemy(EnemyKind::GroundHum, Vec2::new(4.0, 3.5));
-                self.spawn_enemy(EnemyKind::StaticGlitch, Vec2::new(5.5, 0.0));
-            }
-
-            // Stage 4: Boiler Mid-Boss (The Radiator Warden)
-            (Act1ZoneId::Stage4BoilerMidBoss, 1) => {
-                self.spawn_enemy(EnemyKind::RadiatorWardenMidBoss, Vec2::new(5.5, 0.0));
-                self.spawn_enemy(EnemyKind::GroundHum, Vec2::new(3.5, -4.5));
-            }
-
-            // Stage 5: U8 Tunnel (Hi-Pass Drones + Third Rail Surges)
-            (Act1ZoneId::Stage5UBahnTunnel, 1) => {
-                self.spawn_enemy(EnemyKind::HiPassDrone, Vec2::new(4.5, -3.5));
-                self.spawn_enemy(EnemyKind::HiPassDrone, Vec2::new(4.5, 3.5));
-                self.spawn_enemy(EnemyKind::StaticGlitch, Vec2::new(8.0, 0.0));
-            }
-            (Act1ZoneId::Stage5UBahnTunnel, 2) => {
-                self.spawn_enemy(EnemyKind::HiPassDrone, Vec2::new(6.0, -4.0));
-                self.spawn_enemy(EnemyKind::HiPassDrone, Vec2::new(6.0, 4.0));
-                self.spawn_enemy(EnemyKind::FeedbackSwarmer, Vec2::new(4.5, -1.5));
-                self.spawn_enemy(EnemyKind::FeedbackSwarmer, Vec2::new(4.5, 1.5));
-                self.spawn_enemy(EnemyKind::FeedbackSwarmer, Vec2::new(7.5, 0.0));
-            }
-            (Act1ZoneId::Stage5UBahnTunnel, 3) => {
-                self.spawn_enemy(EnemyKind::HiPassDrone, Vec2::new(5.5, -4.5));
-                self.spawn_enemy(EnemyKind::HiPassDrone, Vec2::new(5.5, 4.5));
-                self.spawn_enemy(EnemyKind::HiPassDrone, Vec2::new(8.5, 0.0));
-                self.spawn_enemy(EnemyKind::NoiseGateTurret, Vec2::new(7.5, -2.5));
-                self.spawn_enemy(EnemyKind::FeedbackSwarmer, Vec2::new(4.0, 0.0));
-            }
-
-            // Stage 6: Relay Perimeter (Phase Linkers)
-            (Act1ZoneId::Stage6RelayPerimeter, 1) => {
-                self.spawn_enemy(EnemyKind::PhaseLinker, Vec2::new(7.0, 0.0));
-                self.spawn_enemy(EnemyKind::NoiseGateTurret, Vec2::new(5.5, -4.0));
-                self.spawn_enemy(EnemyKind::GroundHum, Vec2::new(4.0, 3.5));
-            }
-            (Act1ZoneId::Stage6RelayPerimeter, 2) => {
-                self.spawn_enemy(EnemyKind::PhaseLinker, Vec2::new(7.5, -3.5));
-                self.spawn_enemy(EnemyKind::HiPassDrone, Vec2::new(4.5, -2.0));
-                self.spawn_enemy(EnemyKind::HiPassDrone, Vec2::new(4.5, 3.5));
-                self.spawn_enemy(EnemyKind::StaticGlitch, Vec2::new(8.0, 2.0));
-            }
-            (Act1ZoneId::Stage6RelayPerimeter, 3) => {
-                self.spawn_enemy(EnemyKind::PhaseLinker, Vec2::new(7.5, -4.0));
-                self.spawn_enemy(EnemyKind::PhaseLinker, Vec2::new(7.5, 4.0));
-                self.spawn_enemy(EnemyKind::NoiseGateTurret, Vec2::new(5.5, 0.0));
-                self.spawn_enemy(EnemyKind::HiPassDrone, Vec2::new(4.0, -2.5));
-                self.spawn_enemy(EnemyKind::FeedbackSwarmer, Vec2::new(4.0, 2.5));
-            }
-
-            // Stage 7: Switchyard Gauntlet (7-archetype combined arms)
-            (Act1ZoneId::Stage7SwitchyardGauntlet, 1) => {
-                self.spawn_enemy(EnemyKind::SubGolemBouncer, Vec2::new(5.5, 0.0));
-                self.spawn_enemy(EnemyKind::GroundHum, Vec2::new(4.0, -4.0));
-                self.spawn_enemy(EnemyKind::StaticGlitch, Vec2::new(7.5, 4.0));
-            }
-            (Act1ZoneId::Stage7SwitchyardGauntlet, 2) => {
-                self.spawn_enemy(EnemyKind::PhaseLinker, Vec2::new(8.0, 0.0));
-                self.spawn_enemy(EnemyKind::HiPassDrone, Vec2::new(5.0, -3.5));
-                self.spawn_enemy(EnemyKind::NoiseGateTurret, Vec2::new(6.5, 3.5));
-                self.spawn_enemy(EnemyKind::FeedbackSwarmer, Vec2::new(4.0, -1.5));
-                self.spawn_enemy(EnemyKind::FeedbackSwarmer, Vec2::new(4.0, 1.5));
-            }
-            (Act1ZoneId::Stage7SwitchyardGauntlet, 3) => {
-                self.spawn_enemy(EnemyKind::SubGolemBouncer, Vec2::new(5.5, -2.5));
-                self.spawn_enemy(EnemyKind::PhaseLinker, Vec2::new(8.5, 2.5));
-                self.spawn_enemy(EnemyKind::HiPassDrone, Vec2::new(5.0, 4.0));
-                self.spawn_enemy(EnemyKind::NoiseGateTurret, Vec2::new(8.0, -4.0));
-                self.spawn_enemy(EnemyKind::StaticGlitch, Vec2::new(6.5, 0.0));
-            }
-
-            // Stage 8: Substation 09 Boss (Eviction Transformer + 4 Capacitor Towers)
-            (Act1ZoneId::Stage8SubstationBoss, 1) => {
-                self.spawn_enemy(EnemyKind::EvictionTransformerBoss, Vec2::new(5.5, 0.0));
-                self.spawn_enemy(EnemyKind::CapacitorTower, Vec2::new(-7.5, -5.2));
-                self.spawn_enemy(EnemyKind::CapacitorTower, Vec2::new(-7.5, 5.2));
-                self.spawn_enemy(EnemyKind::CapacitorTower, Vec2::new(8.0, -5.2));
-                self.spawn_enemy(EnemyKind::CapacitorTower, Vec2::new(8.0, 5.2));
-            }
-
-            // Optional B-Side: 5-Wave Kotti Underground
-            (Act1ZoneId::BSideKottiUnderground, 1) => {
-                self.spawn_enemy(EnemyKind::GroundHum, Vec2::new(4.0, -3.5));
-                self.spawn_enemy(EnemyKind::FeedbackSwarmer, Vec2::new(5.0, 0.0));
-                self.spawn_enemy(EnemyKind::FeedbackSwarmer, Vec2::new(5.0, 3.0));
-                self.spawn_enemy(EnemyKind::StaticGlitch, Vec2::new(7.5, -2.5));
-            }
-            (Act1ZoneId::BSideKottiUnderground, 2) => {
-                self.spawn_enemy(EnemyKind::HiPassDrone, Vec2::new(5.0, -4.0));
-                self.spawn_enemy(EnemyKind::HiPassDrone, Vec2::new(5.0, 4.0));
-                self.spawn_enemy(EnemyKind::NoiseGateTurret, Vec2::new(7.5, 0.0));
-            }
-            (Act1ZoneId::BSideKottiUnderground, 3) => {
-                self.spawn_enemy(EnemyKind::PhaseLinker, Vec2::new(8.0, 0.0));
-                self.spawn_enemy(EnemyKind::SubGolemBouncer, Vec2::new(5.5, -2.5));
-                self.spawn_enemy(EnemyKind::FeedbackSwarmer, Vec2::new(4.5, 2.5));
-                self.spawn_enemy(EnemyKind::FeedbackSwarmer, Vec2::new(4.5, 4.5));
-            }
-            (Act1ZoneId::BSideKottiUnderground, 4) => {
-                self.spawn_enemy(EnemyKind::SubGolemBouncer, Vec2::new(5.0, -3.5));
-                self.spawn_enemy(EnemyKind::SubGolemBouncer, Vec2::new(5.0, 3.5));
-                self.spawn_enemy(EnemyKind::HiPassDrone, Vec2::new(7.5, 0.0));
-                self.spawn_enemy(EnemyKind::NoiseGateTurret, Vec2::new(8.5, -4.5));
-            }
-            (Act1ZoneId::BSideKottiUnderground, 5) => {
-                self.spawn_enemy(EnemyKind::PhaseLinker, Vec2::new(8.5, -4.0));
-                self.spawn_enemy(EnemyKind::PhaseLinker, Vec2::new(8.5, 4.0));
-                self.spawn_enemy(EnemyKind::SubGolemBouncer, Vec2::new(5.5, 0.0));
-                self.spawn_enemy(EnemyKind::HiPassDrone, Vec2::new(4.5, -3.0));
-                self.spawn_enemy(EnemyKind::StaticGlitch, Vec2::new(6.5, 3.0));
-                self.spawn_enemy(EnemyKind::FeedbackSwarmer, Vec2::new(4.0, 0.0));
-            }
-            _ => {}
+        for spec in specs {
+            self.spawn_enemy_from_spec(&spec);
         }
     }
 
     fn spawn_enemy(&mut self, kind: EnemyKind, pos: Vec2) -> u64 {
+        let spec = EnemySpawnSpec::new(kind, [pos.x, pos.y]);
+        self.spawn_enemy_from_spec(&spec)
+    }
+
+    fn spawn_enemy_from_spec(&mut self, spec: &EnemySpawnSpec) -> u64 {
         let id = self.next_id();
-        let hp_mult = if kind == EnemyKind::SoundcheckDummy {
-            1.0
-        } else {
-            self.ecs
-                .resource::<SimState>()
-                .settings
-                .difficulty
-                .enemy_hp_mult()
+        let kind = spec.kind;
+        let (base, hp_mult) = {
+            let sim = self.ecs.resource::<SimState>();
+            let base = sim.level_registry.enemies.get(kind);
+            let mult = if kind == EnemyKind::SoundcheckDummy {
+                1.0
+            } else {
+                sim.settings.difficulty.enemy_hp_mult()
+            };
+            (base, mult)
         };
 
-        let (radius, base_hp, shield, gate_threshold, poise, boss_phase, cooldown) = match kind {
-            EnemyKind::SoundcheckDummy => (0.65, 500.0, 0.0, 0.0, 100.0, 0, 9999),
-            EnemyKind::GroundHum => (0.55, 65.0, 0.0, 0.0, 45.0, 0, 90),
-            EnemyKind::StaticGlitch => (0.48, 52.0, 0.0, 0.0, 30.0, 0, 75),
-            EnemyKind::NoiseGateTurret => (0.62, 95.0, 0.0, NOISE_GATE_THRESHOLD, 60.0, 0, 110),
-            EnemyKind::SubGolemBouncer => (0.85, 160.0, 110.0, 0.0, 90.0, 0, 100),
-            EnemyKind::HiPassDrone => (0.50, 68.0, 0.0, 0.0, 38.0, 0, 72),
-            EnemyKind::FeedbackSwarmer => (0.42, 38.0, 0.0, 0.0, 24.0, 0, 62),
-            EnemyKind::PhaseLinker => (0.68, 115.0, 0.0, 0.0, 70.0, 0, 145),
-            EnemyKind::RadiatorWardenMidBoss => (1.15, 460.0, 0.0, 0.0, 130.0, 1, 78),
-            EnemyKind::EvictionTransformerBoss => (1.28, 720.0, 0.0, 0.0, 180.0, 1, 74),
-            EnemyKind::CapacitorTower => (0.72, 85.0, 0.0, 0.0, 65.0, 0, 180),
+        let sanitize_nonneg = |opt: Option<f32>, fallback: f32| -> f32 {
+            match opt {
+                Some(v) if v.is_finite() => v.max(0.0),
+                _ if fallback.is_finite() => fallback.max(0.0),
+                _ => 0.0,
+            }
         };
-        let hp = (base_hp * hp_mult).round();
+        let raw_hp = match spec.hp_override {
+            Some(v) if v.is_finite() => v.max(1.0),
+            _ if base.max_hp.is_finite() => base.max_hp.max(1.0),
+            _ => 1.0,
+        };
+        let hp = (raw_hp * hp_mult).round().max(1.0);
+        let shield = sanitize_nonneg(spec.shield_override, base.max_shield);
+        let gate_threshold = sanitize_nonneg(spec.gate_threshold_override, base.gate_threshold);
+        let poise = sanitize_nonneg(spec.poise_override, base.max_poise);
+        let boss_phase = match kind {
+            EnemyKind::RadiatorWardenMidBoss | EnemyKind::EvictionTransformerBoss => 1,
+            _ => 0,
+        };
+        let speed_mult = if spec.speed_mult.is_finite() {
+            spec.speed_mult.max(0.05)
+        } else {
+            1.0
+        };
+        let damage_mult = if spec.damage_mult.is_finite() {
+            spec.damage_mult.max(0.0)
+        } else {
+            1.0
+        };
+        let safe_radius = if base.radius.is_finite() {
+            base.radius.max(0.1)
+        } else {
+            0.5
+        };
 
         self.ecs.spawn((
             SimId(id),
             Enemy {
                 kind,
-                pos,
+                pos: sanitize_vec2_arr(spec.pos),
                 vel: Vec2::ZERO,
-                radius,
+                radius: safe_radius,
                 hp,
                 max_hp: hp,
                 shield,
@@ -2300,12 +2217,17 @@ impl GameWorld {
                 gate_breach_ticks: 0,
                 poise,
                 max_poise: poise,
+                move_speed: base.move_speed * speed_mult,
+                attack_damage: base.attack_damage * damage_mult,
+                attack_cooldown_ticks: base.attack_cooldown_ticks,
+                speed_mult,
+                shard_drop: base.shard_drop,
                 stagger_ticks: 0,
                 boss_phase,
                 telegraph_ticks: 0,
                 telegraph_max_ticks: 36,
                 telegraph_accum: 0.0,
-                action_cooldown_ticks: cooldown,
+                action_cooldown_ticks: base.attack_cooldown_ticks,
                 cooldown_accum: 0.0,
                 hit_flash_ticks: 0,
                 phase_shift_accum: 0.0,
@@ -2479,7 +2401,7 @@ impl GameWorld {
             p.voice_heat = 0.0;
             p.overheated_ticks = 0;
             self.clock.trigger_half_time(HALF_TIME_DURATION_SECS);
-            let profile = self.ecs.resource::<SimState>().zone.audio_profile();
+            let profile = self.ecs.resource::<SimState>().active_audio_profile();
             cmds.push(AudioCommand::SfxEvent(SfxKind::DropOverload));
             cmds.push(AudioCommand::SetZoneMusic {
                 bpm: profile.bpm,
@@ -2988,24 +2910,37 @@ impl GameWorld {
     }
 
     fn step_rail_surge(&mut self, _tick: u64, cmds: &mut Vec<AudioCommand>) {
-        let (zone, zone_ticks) = {
+        let (surge_cfg, zone_ticks, bpm) = {
             let sim = self.ecs.resource::<SimState>();
-            (sim.zone, sim.zone_ticks)
+            (
+                sim.active_level.as_ref().and_then(|l| l.rail_surge),
+                sim.zone_ticks,
+                self.clock.bpm.max(60.0),
+            )
         };
-        if zone != Act1ZoneId::Stage5UBahnTunnel {
+        let Some(cfg) = surge_cfg else {
             return;
-        }
-
-        // 480-tick (4.0s) deterministic cycle: 0..240 calm, 240..360 telegraph, 360..480 active surge
-        let cycle_idx = zone_ticks / 480;
-        let phase_tick = zone_ticks % 480;
-        let (y_min, y_max) = if cycle_idx.is_multiple_of(2) {
-            (-4.6, -1.8)
-        } else {
-            (1.8, 4.6)
         };
-        let telegraphing = (240..360).contains(&phase_tick);
-        let active = phase_tick >= 360;
+
+        // Deterministic cycle derived from period_bars (with 480-tick default for 2 bars ~120-132 BPM)
+        let cycle_ticks = if cfg.period_bars == 2 {
+            480
+        } else {
+            ((f32::from(cfg.period_bars.max(1)) * 4.0 * 60.0 / bpm) * 120.0)
+                .round()
+                .max(120.0) as u64
+        };
+        let tele_start = cycle_ticks / 2;
+        let active_start = (cycle_ticks * 3) / 4;
+        let cycle_idx = zone_ticks / cycle_ticks;
+        let phase_tick = zone_ticks % cycle_ticks;
+        let (y_min, y_max) = if cycle_idx.is_multiple_of(2) {
+            (cfg.y_min, cfg.y_max)
+        } else {
+            (-cfg.y_max, -cfg.y_min)
+        };
+        let telegraphing = (tele_start..active_start).contains(&phase_tick);
+        let active = phase_tick >= active_start;
 
         self.ecs.resource_mut::<SimState>().rail_surge = Some(RailSurgeSnapshot {
             active,
@@ -3405,6 +3340,7 @@ impl GameWorld {
         let mut soundcheck_hit: Option<SoundcheckHit> = None;
         let mut enemy_died = false;
         let mut died_kind: Option<EnemyKind> = None;
+        let mut died_shard_drop: u32 = 0;
         let mut enemy_pos = Vec2::ZERO;
         let mut extra_burst: Option<(Vec2, [u8; 4])> = None;
 
@@ -3587,6 +3523,7 @@ impl GameWorld {
             if e.hp <= 0.0 {
                 enemy_died = true;
                 died_kind = Some(e.kind);
+                died_shard_drop = e.shard_drop;
             }
             break;
         }
@@ -3630,7 +3567,17 @@ impl GameWorld {
             if let Some(ent) = target_ent {
                 self.ecs.despawn(ent);
             }
-            self.spawn_floating_text(enemy_pos, "TERMINATED", [0, 245, 212, 255]);
+            let term_offset = {
+                let sim = self.ecs.resource::<SimState>();
+                Vec2::new(((sim.next_id % 3) as f32 - 1.0) * 0.25, 0.38)
+            };
+            self.spawn_floating_text(enemy_pos + term_offset, "TERMINATED", [0, 245, 212, 255]);
+            if died_shard_drop > 0 {
+                let mut sim = self.ecs.resource_mut::<SimState>();
+                sim.profile.signal_shards = sim.profile.signal_shards.saturating_add(died_shard_drop);
+                sim.stage_shards_collected =
+                    sim.stage_shards_collected.saturating_add(died_shard_drop);
+            }
 
             // If EvictionTransformerBoss died, despawn any leftover CapacitorTowers cleanly
             if died_kind == Some(EnemyKind::EvictionTransformerBoss) {
@@ -3864,16 +3811,16 @@ impl GameWorld {
             };
             let perp = Vec2::new(-dir_to_player.y, dir_to_player.x);
 
-            // Movement behavior per archetype
+            // Movement behavior per archetype (driven by EnemyBaseStats.move_speed * speed_mult)
             match e.kind {
                 EnemyKind::GroundHum => {
                     if dist > 2.4 {
-                        e.vel = dir_to_player * (1.7 * time_scale);
+                        e.vel = dir_to_player * (e.move_speed * time_scale);
                         e.pos += e.vel * SIM_DT;
                     }
                 }
                 EnemyKind::StaticGlitch => {
-                    e.phase_shift_accum += time_scale * glitch_aggro;
+                    e.phase_shift_accum += time_scale * glitch_aggro * e.speed_mult;
                     if self.clock.just_crossed_sixteenth && e.phase_shift_accum >= 24.0 {
                         e.phase_shift_accum = 0.0;
                         let angle = ((tick as f32 * 0.37) + e_id as f32).sin() * 2.2;
@@ -3882,7 +3829,7 @@ impl GameWorld {
                 }
                 EnemyKind::SubGolemBouncer => {
                     if dist > 2.0 {
-                        e.vel = dir_to_player * (1.45 * time_scale);
+                        e.vel = dir_to_player * (e.move_speed * time_scale);
                         e.pos += e.vel * SIM_DT;
                     }
                 }
@@ -3896,12 +3843,12 @@ impl GameWorld {
                     } else {
                         Vec2::ZERO
                     };
-                    e.vel = (perp * (2.9 * orbit_sign) + radial) * time_scale;
+                    e.vel = (perp * (e.move_speed * orbit_sign) + radial * e.speed_mult) * time_scale;
                     e.pos += e.vel * SIM_DT;
                 }
                 EnemyKind::FeedbackSwarmer => {
                     if dist > 1.4 {
-                        e.vel = dir_to_player * (3.2 * time_scale);
+                        e.vel = dir_to_player * (e.move_speed * time_scale);
                         e.pos += e.vel * SIM_DT;
                     }
                 }
@@ -3941,7 +3888,7 @@ impl GameWorld {
                                 e.pos,
                                 Vec2::ZERO,
                                 3.8,
-                                12.0 * dmg_mult,
+                                e.attack_damage * dmg_mult,
                                 52,
                             ));
                         }
@@ -3951,7 +3898,7 @@ impl GameWorld {
                                 e.pos,
                                 dir_to_player * 9.5,
                                 0.35,
-                                10.0 * dmg_mult,
+                                e.attack_damage * dmg_mult,
                                 90,
                             ));
                         }
@@ -3961,7 +3908,7 @@ impl GameWorld {
                                 e.pos,
                                 dir_to_player * 8.0,
                                 0.4,
-                                14.0 * dmg_mult,
+                                e.attack_damage * dmg_mult,
                                 110,
                             ));
                         }
@@ -3971,7 +3918,7 @@ impl GameWorld {
                                 e.pos,
                                 Vec2::ZERO,
                                 4.4,
-                                18.0 * dmg_mult,
+                                e.attack_damage * dmg_mult,
                                 48,
                             ));
                         }
@@ -3981,7 +3928,7 @@ impl GameWorld {
                                 e.pos,
                                 dir_to_player * 12.0,
                                 0.32,
-                                11.0 * dmg_mult,
+                                e.attack_damage * dmg_mult,
                                 85,
                             ));
                         }
@@ -3991,7 +3938,7 @@ impl GameWorld {
                                 e.pos,
                                 dir_to_player * 8.5,
                                 0.30,
-                                9.0 * dmg_mult,
+                                e.attack_damage * dmg_mult,
                                 65,
                             ));
                         }
@@ -4002,7 +3949,7 @@ impl GameWorld {
                                     e.pos,
                                     Vec2::ZERO,
                                     3.2,
-                                    10.0 * dmg_mult,
+                                    e.attack_damage * dmg_mult,
                                     48,
                                 ));
                             }
@@ -4013,7 +3960,7 @@ impl GameWorld {
                                 e.pos,
                                 dir_to_player * 7.5,
                                 0.36,
-                                10.0 * dmg_mult,
+                                e.attack_damage * dmg_mult,
                                 110,
                             ));
                         }
@@ -4024,7 +3971,7 @@ impl GameWorld {
                                     e.pos,
                                     dir_to_player * 8.2,
                                     0.65,
-                                    16.0 * dmg_mult,
+                                    e.attack_damage * dmg_mult,
                                     90,
                                 ));
                                 pending_hazards.push((
@@ -4032,7 +3979,7 @@ impl GameWorld {
                                     e.pos,
                                     Vec2::ZERO,
                                     4.8,
-                                    16.0 * dmg_mult,
+                                    e.attack_damage * dmg_mult,
                                     52,
                                 ));
                             } else {
@@ -4047,7 +3994,7 @@ impl GameWorld {
                                         e.pos,
                                         d * 9.5,
                                         0.68,
-                                        18.0 * dmg_mult,
+                                        e.attack_damage * 1.125 * dmg_mult,
                                         95,
                                     ));
                                 }
@@ -4060,7 +4007,7 @@ impl GameWorld {
                                     e.pos,
                                     Vec2::ZERO,
                                     5.2,
-                                    16.0 * dmg_mult,
+                                    e.attack_damage * dmg_mult,
                                     64,
                                 ));
                                 if total_enemies_alive < 6 {
@@ -4076,7 +4023,7 @@ impl GameWorld {
                                     e.pos,
                                     Vec2::ZERO,
                                     5.6,
-                                    18.0 * dmg_mult,
+                                    e.attack_damage * 1.125 * dmg_mult,
                                     64,
                                 ));
                                 pending_hazards.push((
@@ -4084,7 +4031,7 @@ impl GameWorld {
                                     e.pos,
                                     dir_to_player * 9.0,
                                     0.42,
-                                    14.0 * dmg_mult,
+                                    e.attack_damage * 0.875 * dmg_mult,
                                     100,
                                 ));
                             }
@@ -4100,7 +4047,7 @@ impl GameWorld {
                                         e.pos,
                                         d * 11.5,
                                         0.45,
-                                        16.0 * dmg_mult,
+                                        e.attack_damage * dmg_mult,
                                         95,
                                     ));
                                 }
@@ -4109,17 +4056,13 @@ impl GameWorld {
                         EnemyKind::SoundcheckDummy => {}
                     }
                     e.action_cooldown_ticks = match e.kind {
-                        EnemyKind::EvictionTransformerBoss => {
-                            if e.boss_phase == 3 { 45 } else { 70 }
+                        EnemyKind::EvictionTransformerBoss if e.boss_phase == 3 => {
+                            ((u32::from(e.attack_cooldown_ticks) * 6) / 10).max(20) as u16
                         }
-                        EnemyKind::RadiatorWardenMidBoss => {
-                            if e.boss_phase == 2 { 55 } else { 74 }
+                        EnemyKind::RadiatorWardenMidBoss if e.boss_phase == 2 => {
+                            ((u32::from(e.attack_cooldown_ticks) * 7) / 10).max(24) as u16
                         }
-                        EnemyKind::StaticGlitch => 70,
-                        EnemyKind::HiPassDrone => 68,
-                        EnemyKind::FeedbackSwarmer => 58,
-                        EnemyKind::CapacitorTower => 170,
-                        _ => 96,
+                        _ => e.attack_cooldown_ticks,
                     };
                     e.cooldown_accum = 0.0;
                 }
@@ -4338,7 +4281,7 @@ impl GameWorld {
             let vent_amt = if snare_window { 70.0 } else { 35.0 };
             {
                 let mut sim = self.ecs.resource_mut::<SimState>();
-                if sim.zone.is_combat_stage() {
+                if sim.is_combat() {
                     sim.stage_parries += 1;
                 }
             }
@@ -4416,7 +4359,7 @@ impl GameWorld {
             });
             {
                 let mut sim = self.ecs.resource_mut::<SimState>();
-                if sim.zone.is_combat_stage() {
+                if sim.is_combat() {
                     sim.stage_damage_taken += player_damage;
                 }
             }
@@ -4593,10 +4536,12 @@ impl GameWorld {
             return;
         }
 
-        let (zone, wave, total_waves, portal_pos, portal_open, stage_cleared) = {
+        let (zone, is_combat, is_custom, wave, total_waves, portal_pos, portal_open, stage_cleared) = {
             let sim = self.ecs.resource::<SimState>();
             (
                 sim.zone,
+                sim.is_combat(),
+                sim.is_custom_level,
                 sim.wave_index,
                 sim.total_waves,
                 sim.portal_pos,
@@ -4612,11 +4557,11 @@ impl GameWorld {
             .filter(|e| e.kind != EnemyKind::SoundcheckDummy)
             .count();
 
-        if zone.is_combat_stage() && combat_enemies_remaining == 0 && !stage_cleared {
+        if is_combat && combat_enemies_remaining == 0 && !stage_cleared {
             if wave < total_waves {
                 let next_wave = wave + 1;
                 self.ecs.resource_mut::<SimState>().wave_index = next_wave;
-                self.spawn_wave_for_zone(zone, next_wave);
+                self.spawn_wave_for_active_level(next_wave);
                 let p_pos = self.player_pos();
                 self.spawn_floating_text(
                     p_pos + Vec2::new(0.0, 1.3),
@@ -4630,7 +4575,7 @@ impl GameWorld {
         }
 
         // Studio interactable dialogue cycling
-        if zone == Act1ZoneId::NeukoellnWgStudio && input.interact_pressed {
+        if zone == Act1ZoneId::NeukoellnWgStudio && !is_custom && input.interact_pressed {
             let mut sim = self.ecs.resource_mut::<SimState>();
             sim.dialogue_index = sim.dialogue_index.wrapping_add(1);
         }
@@ -4640,22 +4585,26 @@ impl GameWorld {
             if let Some(p_pos) = portal_pos {
                 let player_pos = self.player_pos();
                 if player_pos.distance(p_pos) <= 1.35 {
-                    let next_zone = match zone {
-                        Act1ZoneId::NeukoellnWgStudio => {
-                            let sim = self.ecs.resource::<SimState>();
-                            if sim.studio_audition_stage.is_combat_stage()
-                                && sim.is_stage_unlocked(sim.studio_audition_stage)
-                            {
-                                Some(sim.studio_audition_stage)
-                            } else {
-                                let hi = sim.profile.highest_unlocked_stage;
-                                Act1ZoneId::ALL_STAGES
-                                    .get((hi as usize).saturating_sub(1))
-                                    .copied()
-                                    .or(Some(Act1ZoneId::Stage1SpaetiRain))
+                    let next_zone = if is_custom {
+                        Some(Act1ZoneId::NeukoellnWgStudio)
+                    } else {
+                        match zone {
+                            Act1ZoneId::NeukoellnWgStudio => {
+                                let sim = self.ecs.resource::<SimState>();
+                                if sim.studio_audition_stage.is_combat_stage()
+                                    && sim.is_stage_unlocked(sim.studio_audition_stage)
+                                {
+                                    Some(sim.studio_audition_stage)
+                                } else {
+                                    let hi = sim.profile.highest_unlocked_stage;
+                                    Act1ZoneId::ALL_STAGES
+                                        .get((hi as usize).saturating_sub(1))
+                                        .copied()
+                                        .or(Some(Act1ZoneId::Stage1SpaetiRain))
+                                }
                             }
+                            _ => zone.next_stage(),
                         }
-                        _ => zone.next_stage(),
                     };
                     if let Some(nz) = next_zone {
                         self.enter_zone(nz);
@@ -4713,8 +4662,18 @@ impl GameWorld {
                 parries,
                 damage_taken,
             };
-            let reward_shards = zone.stage_unlock_reward().shards;
-            let announcements = sim.profile.apply_stage_clear(zone, record);
+            let reward_shards = sim
+                .active_level
+                .as_ref()
+                .map(|l| l.reward.shards)
+                .unwrap_or_else(|| zone.stage_unlock_reward().shards);
+            let announcements = if sim.is_custom_level {
+                sim.profile.signal_shards =
+                    sim.profile.signal_shards.saturating_add(reward_shards);
+                vec!["Custom Level Cleared!".to_string()]
+            } else {
+                sim.profile.apply_stage_clear(zone, record)
+            };
             let beat = sim.profile.beat.clone();
             let drums = sim.profile.unlocked_drums.clone();
             sim.beat_engine.sync_mix_metrics(&beat, &drums);
@@ -4911,6 +4870,49 @@ impl Default for GameWorld {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn sanitize_vec2(v: Vec2) -> Vec2 {
+    Vec2::new(
+        if v.x.is_finite() { v.x } else { 0.0 },
+        if v.y.is_finite() { v.y } else { 0.0 },
+    )
+}
+
+fn sanitize_vec2_arr(arr: [f32; 2]) -> Vec2 {
+    sanitize_vec2(Vec2::from_array(arr))
+}
+
+fn sanitize_arena_half(v: f32, default: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(2.0, 80.0)
+    } else {
+        default
+    }
+}
+
+fn rain_density_scale(density: game_data::RainDensity) -> f32 {
+    match density {
+        game_data::RainDensity::Low => 0.35,
+        game_data::RainDensity::Medium => 0.65,
+        game_data::RainDensity::High => 1.0,
+    }
+}
+
+fn effective_rain_level(
+    level: Option<&LevelDefinition>,
+    density: game_data::RainDensity,
+) -> f32 {
+    let base_rain = level
+        .map(|l| {
+            if l.rain_level.is_finite() {
+                l.rain_level.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        })
+        .unwrap_or(0.0);
+    (base_rain * rain_density_scale(density)).clamp(0.0, 1.0)
 }
 
 fn zone_music_intensity(zone: Act1ZoneId) -> f32 {

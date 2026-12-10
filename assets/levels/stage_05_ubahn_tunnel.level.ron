@@ -1,0 +1,75 @@
+(
+    id: "stage_05_ubahn_tunnel",
+    zone_id: Stage5UBahnTunnel,
+    stage_number: Some(5),
+    display_name: "STAGE 5 · U8 TUNNEL",
+    subtitle: "Concrete U8 tunnel with Hi-Pass Drones & periodic third-rail voltage surges.",
+    biome: UBahnTunnel,
+    bpm: 132.0,
+    root_midi: 55,
+    scale: Aeolian,
+    rain_level: 0.0,
+    arena_half_size: (13.0, 9.0),
+    entry_point: (-8.5, 0.0),
+    exit_point: Some((11.5, 0.0)),
+    studio_markers: None,
+    rail_surge: Some((
+        y_min: -4.6,
+        y_max: -1.8,
+        period_bars: 2,
+    )),
+    obstacles: [
+        (kind: UBahnBeam, pos: (-2.5, 0.0), radius: 0.85),
+        (kind: UBahnBeam, pos: (3.5, 0.0), radius: 0.85),
+    ],
+    pylons: [
+        (pos: (0.5, -5.0)),
+    ],
+    crates: [
+        (pos: (-4.5, 5.2), hp: 20.0, drop: SignalShards(15)),
+        (pos: (5.0, -5.4), hp: 20.0, drop: BatteryHp(28.0)),
+    ],
+    pickups: [],
+    waves: [
+        (
+            enemies: [
+                (kind: HiPassDrone, pos: (4.5, -3.5)),
+                (kind: HiPassDrone, pos: (4.5, 3.5)),
+                (kind: StaticGlitch, pos: (8.0, 0.0)),
+            ],
+        ),
+        (
+            enemies: [
+                (kind: HiPassDrone, pos: (6.0, -4.0)),
+                (kind: HiPassDrone, pos: (6.0, 4.0)),
+                (kind: FeedbackSwarmer, pos: (4.5, -1.5)),
+                (kind: FeedbackSwarmer, pos: (4.5, 1.5)),
+                (kind: FeedbackSwarmer, pos: (7.5, 0.0)),
+            ],
+        ),
+        (
+            enemies: [
+                (kind: HiPassDrone, pos: (5.5, -4.5)),
+                (kind: HiPassDrone, pos: (5.5, 4.5)),
+                (kind: HiPassDrone, pos: (8.5, 0.0)),
+                (kind: NoiseGateTurret, pos: (7.5, -2.5)),
+                (kind: FeedbackSwarmer, pos: (4.0, 0.0)),
+            ],
+        ),
+    ],
+    intel_enemies: "Hi-Pass Drones deflect <600 Hz Cutoff (use high-Cutoff Lead or Noise) + Third-Rail Surges",
+    intel_reward: "180 Shards · Drum: Crash Cymbal · Palette: Tokyo Midnight",
+    dialogue: [
+        (
+            speaker: "LUKAS (RADIO)",
+            text: "U8 Hermannplatz third rail is arcing in Aeolian time. Hi-Pass Drones deflect <600 Hz Cutoff — use high-Cutoff Lead or Noise and watch the Third-Rail Surges.",
+        ),
+    ],
+    reward: (
+        shards: 180,
+        unlock_osc: None,
+        unlock_drum: Some(CrashCymbal),
+        unlock_palette: Some(TokyoMidnight),
+        unlocks_b_side: false,
+    ),
+)

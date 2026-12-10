@@ -20,6 +20,9 @@ pub struct FrameHotkeys {
     pub close_workbench: bool,
     pub toggle_fullscreen: bool,
     pub fire_workbench_test: bool,
+    pub toggle_studio_preview: bool,
+    /// `Some(0)` selects DRUMS track, `Some(1..=4)` selects Synth Slot `0..=3`.
+    pub select_daw_track: Option<u8>,
 }
 
 /// Live MIDI CC delta / value captured during frame polling.
@@ -274,7 +277,17 @@ impl InputManager {
 
     /// Extracts one-shot UI / window hotkeys for the current frame and immediately consumes
     /// them so sub-8.33ms render frames never double-toggle overlays or fullscreen.
+    #[allow(dead_code)]
     pub fn take_hotkeys(&mut self, text_edit_focused: bool) -> FrameHotkeys {
+        self.take_hotkeys_with_studio(text_edit_focused, false)
+    }
+
+    /// Extracts one-shot UI / window / Studio DAW hotkeys (`Space` preview toggle, `0`/`1-4` track switch).
+    pub fn take_hotkeys_with_studio(
+        &mut self,
+        text_edit_focused: bool,
+        studio_daw_open: bool,
+    ) -> FrameHotkeys {
         let mut hk = FrameHotkeys {
             toggle_workbench: self.pad_workbench_toggle,
             ..Default::default()
@@ -283,6 +296,22 @@ impl InputManager {
             hk.toggle_workbench |= self.keys_just_pressed.remove(&KeyCode::KeyB);
             hk.toggle_fullscreen |= self.keys_just_pressed.remove(&KeyCode::F11);
             hk.fire_workbench_test |= self.keys_just_pressed.remove(&KeyCode::KeyT);
+            if studio_daw_open {
+                hk.toggle_studio_preview = self.keys_just_pressed.remove(&KeyCode::Space);
+                if self.keys_just_pressed.remove(&KeyCode::Digit0)
+                    || self.keys_just_pressed.remove(&KeyCode::Backquote)
+                {
+                    hk.select_daw_track = Some(0);
+                } else if self.keys_just_pressed.remove(&KeyCode::Digit1) {
+                    hk.select_daw_track = Some(1);
+                } else if self.keys_just_pressed.remove(&KeyCode::Digit2) {
+                    hk.select_daw_track = Some(2);
+                } else if self.keys_just_pressed.remove(&KeyCode::Digit3) {
+                    hk.select_daw_track = Some(3);
+                } else if self.keys_just_pressed.remove(&KeyCode::Digit4) {
+                    hk.select_daw_track = Some(4);
+                }
+            }
         }
         hk.close_workbench |= self.keys_just_pressed.remove(&KeyCode::Escape);
         self.pad_workbench_toggle = false;
@@ -346,9 +375,12 @@ impl InputManager {
         let lmb_just = !block_mouse && self.mouse_just_pressed[0];
         let rmb_just = !block_mouse && self.mouse_just_pressed[1];
 
-        let kb_held = |code: KeyCode| !egui_wants_keyboard && self.keys_held.contains(&code);
-        let kb_just =
-            |code: KeyCode| !egui_wants_keyboard && self.keys_just_pressed.contains(&code);
+        let kb_held = |code: KeyCode| {
+            !egui_wants_keyboard && !workbench_open && self.keys_held.contains(&code)
+        };
+        let kb_just = |code: KeyCode| {
+            !egui_wants_keyboard && !workbench_open && self.keys_just_pressed.contains(&code)
+        };
 
         // Slot 0: SubBass (RMB / K / 1)
         // Slot 1: LeadArp (LMB / J / 2)
@@ -402,7 +434,7 @@ impl InputManager {
 
         let mut dash_pressed = kb_just(KeyCode::Space) || self.pad_dash_pressed;
         let mut drop_overload_pressed = kb_just(KeyCode::KeyR) || self.pad_drop_pressed;
-        let mut bank_next_pressed = kb_just(KeyCode::Tab) || self.pad_bank_pressed;
+        let mut bank_next_pressed = false;
         let mut interact_pressed =
             kb_just(KeyCode::KeyF) || kb_just(KeyCode::Enter) || self.pad_interact_pressed;
 

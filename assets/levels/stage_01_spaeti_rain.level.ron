@@ -1,0 +1,62 @@
+(
+    id: "stage_01_spaeti_rain",
+    zone_id: Stage1SpaetiRain,
+    stage_number: Some(1),
+    display_name: "STAGE 1 · SPÄTI RAIN",
+    subtitle: "Hermannstraße corner under sodium rain. Clear faulty radiators & CRT glitches.",
+    biome: SpaetiStreet,
+    bpm: 124.0,
+    root_midi: 57,
+    scale: Hirajoshi,
+    rain_level: 0.75,
+    arena_half_size: (12.5, 8.5),
+    entry_point: (-8.5, 0.0),
+    exit_point: Some((11.0, 0.0)),
+    studio_markers: None,
+    rail_surge: None,
+    obstacles: [
+        (kind: SpaetiBollard, pos: (-2.0, -3.5), radius: 0.7),
+        (kind: SpaetiBollard, pos: (2.0, 3.5), radius: 0.7),
+    ],
+    pylons: [
+        (pos: (0.0, 0.0)),
+    ],
+    crates: [
+        (pos: (-3.5, 4.5), hp: 20.0, drop: SignalShards(15)),
+    ],
+    pickups: [],
+    waves: [
+        (
+            enemies: [
+                (kind: GroundHum, pos: (3.0, -3.5)),
+                (kind: GroundHum, pos: (3.5, 3.5)),
+                (kind: StaticGlitch, pos: (7.5, -2.0)),
+                (kind: StaticGlitch, pos: (7.5, 2.5)),
+            ],
+        ),
+        (
+            enemies: [
+                (kind: GroundHum, pos: (4.2, -2.5)),
+                (kind: GroundHum, pos: (4.2, 2.5)),
+                (kind: StaticGlitch, pos: (7.0, 0.0)),
+                (kind: FeedbackSwarmer, pos: (8.5, -3.2)),
+                (kind: FeedbackSwarmer, pos: (8.5, 3.2)),
+            ],
+        ),
+    ],
+    intel_enemies: "Ground Hums, Static Glitches & early Feedback Swarmers",
+    intel_reward: "100 Shards · Osc: Triangle Sub · Drum: Rimshot",
+    dialogue: [
+        (
+            speaker: "LUKAS (CASSETTE NOTE)",
+            text: "Rain shorted the corner transformers on Hermannstraße. Keep your beat in the Locked Groove.",
+        ),
+    ],
+    reward: (
+        shards: 100,
+        unlock_osc: Some(TriangleSub),
+        unlock_drum: Some(Rimshot),
+        unlock_palette: None,
+        unlocks_b_side: false,
+    ),
+)

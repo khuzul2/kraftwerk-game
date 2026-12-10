@@ -1,0 +1,73 @@
+(
+    id: "stage_07_switchyard_gauntlet",
+    zone_id: Stage7SwitchyardGauntlet,
+    stage_number: Some(7),
+    display_name: "STAGE 7 · SWITCHYARD GAUNTLET",
+    subtitle: "Sub-Golem Bouncers lead a 7-archetype combined-arms Phrygian gauntlet.",
+    biome: Switchyard,
+    bpm: 136.0,
+    root_midi: 52,
+    scale: Phrygian,
+    rain_level: 0.0,
+    arena_half_size: (13.0, 9.0),
+    entry_point: (-8.5, 0.0),
+    exit_point: Some((11.5, 0.0)),
+    studio_markers: None,
+    rail_surge: None,
+    obstacles: [
+        (kind: UBahnBeam, pos: (-2.5, -3.6), radius: 0.9),
+        (kind: UBahnBeam, pos: (-2.5, 3.6), radius: 0.9),
+        (kind: ConcretePillar, pos: (3.2, 0.0), radius: 0.9),
+    ],
+    pylons: [
+        (pos: (0.0, -5.2)),
+        (pos: (0.0, 5.2)),
+    ],
+    crates: [
+        (pos: (-5.5, 5.4), hp: 20.0, drop: BatteryHp(28.0)),
+        (pos: (-5.5, -5.4), hp: 20.0, drop: CryoHeatVent),
+    ],
+    pickups: [],
+    waves: [
+        (
+            enemies: [
+                (kind: SubGolemBouncer, pos: (5.5, 0.0)),
+                (kind: GroundHum, pos: (4.0, -4.0)),
+                (kind: StaticGlitch, pos: (7.5, 4.0)),
+            ],
+        ),
+        (
+            enemies: [
+                (kind: PhaseLinker, pos: (8.0, 0.0)),
+                (kind: HiPassDrone, pos: (5.0, -3.5)),
+                (kind: NoiseGateTurret, pos: (6.5, 3.5)),
+                (kind: FeedbackSwarmer, pos: (4.0, -1.5)),
+                (kind: FeedbackSwarmer, pos: (4.0, 1.5)),
+            ],
+        ),
+        (
+            enemies: [
+                (kind: SubGolemBouncer, pos: (5.5, -2.5)),
+                (kind: PhaseLinker, pos: (8.5, 2.5)),
+                (kind: HiPassDrone, pos: (5.0, 4.0)),
+                (kind: NoiseGateTurret, pos: (8.0, -4.0)),
+                (kind: StaticGlitch, pos: (6.5, 0.0)),
+            ],
+        ),
+    ],
+    intel_enemies: "Sub-Golem Bouncer + Full 7-Archetype Combined Arms",
+    intel_reward: "250 Shards · Osc: Hard-Sync Acid · Drum: Sub-808 Tom",
+    dialogue: [
+        (
+            speaker: "AOI",
+            text: "Sub-Golems at the bunker gate. Phrygian half-step pressure all the way to Substation 09.",
+        ),
+    ],
+    reward: (
+        shards: 250,
+        unlock_osc: Some(HardSyncAcid),
+        unlock_drum: Some(SubTom808),
+        unlock_palette: None,
+        unlocks_b_side: false,
+    ),
+)

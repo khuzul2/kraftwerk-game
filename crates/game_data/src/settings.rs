@@ -82,17 +82,11 @@ impl GameSettings {
         ron::from_str::<Self>(&text).unwrap_or_default()
     }
 
-    /// Saves `GameSettings` to an explicit path, creating parent directories if needed.
+    /// Saves `GameSettings` to an explicit path atomically, creating parent directories if needed.
     pub fn save_to_path(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("Failed to create settings directory: {e}"))?;
-            }
-        }
         let ron_str = ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
             .map_err(|e| format!("Failed to serialize settings RON: {e}"))?;
-        std::fs::write(path, ron_str).map_err(|e| format!("Failed to write settings file: {e}"))
+        crate::write_atomic(path, &ron_str)
     }
 
     /// Loads `GameSettings` from `Self::config_path()`, or returns `Default`.

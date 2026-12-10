@@ -1,0 +1,71 @@
+(
+    id: "stage_06_relay_perimeter",
+    zone_id: Stage6RelayPerimeter,
+    stage_number: Some(6),
+    display_name: "STAGE 6 · RELAY PERIMETER",
+    subtitle: "Phase Linkers tether frontline constructs in harmonic shields. Sever the links first.",
+    biome: RelayPerimeter,
+    bpm: 134.0,
+    root_midi: 55,
+    scale: Aeolian,
+    rain_level: 0.0,
+    arena_half_size: (13.0, 9.0),
+    entry_point: (-8.5, 0.0),
+    exit_point: Some((11.5, 0.0)),
+    studio_markers: None,
+    rail_surge: None,
+    obstacles: [
+        (kind: ConcretePillar, pos: (-2.0, -3.5), radius: 0.9),
+        (kind: ConcretePillar, pos: (-2.0, 3.5), radius: 0.9),
+    ],
+    pylons: [
+        (pos: (1.5, 0.0)),
+        (pos: (6.0, -4.5)),
+    ],
+    crates: [
+        (pos: (-5.0, -5.0), hp: 20.0, drop: CryoHeatVent),
+        (pos: (2.0, 5.5), hp: 20.0, drop: SignalShards(15)),
+    ],
+    pickups: [],
+    waves: [
+        (
+            enemies: [
+                (kind: PhaseLinker, pos: (7.0, 0.0)),
+                (kind: NoiseGateTurret, pos: (5.5, -4.0)),
+                (kind: GroundHum, pos: (4.0, 3.5)),
+            ],
+        ),
+        (
+            enemies: [
+                (kind: PhaseLinker, pos: (7.5, -3.5)),
+                (kind: HiPassDrone, pos: (4.5, -2.0)),
+                (kind: HiPassDrone, pos: (4.5, 3.5)),
+                (kind: StaticGlitch, pos: (8.0, 2.0)),
+            ],
+        ),
+        (
+            enemies: [
+                (kind: PhaseLinker, pos: (7.5, -4.0)),
+                (kind: PhaseLinker, pos: (7.5, 4.0)),
+                (kind: NoiseGateTurret, pos: (5.5, 0.0)),
+                (kind: HiPassDrone, pos: (4.0, -2.5)),
+                (kind: FeedbackSwarmer, pos: (4.0, 2.5)),
+            ],
+        ),
+    ],
+    intel_enemies: "Phase Linker, Noise-Gate Turret, Hi-Pass Drone",
+    intel_reward: "210 Shards · Osc: Dual SuperSaw · Drum: Metallic Clank",
+    dialogue: [
+        (
+            speaker: "AOI",
+            text: "Phase Linkers are beaming barrier harmonics to the frontline. Break the tethers first.",
+        ),
+    ],
+    reward: (
+        shards: 210,
+        unlock_osc: Some(SuperSaw),
+        unlock_drum: Some(MetallicClank),
+        unlock_palette: None,
+        unlocks_b_side: false,
+    ),
+)

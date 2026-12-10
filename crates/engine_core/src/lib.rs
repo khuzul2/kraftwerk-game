@@ -24,9 +24,10 @@ pub use world::{
 mod tests {
     use super::*;
     use game_data::{
-        Act1ZoneId, AoiPaletteId, BeatGrooveTier, BeatPattern, DarkScale, DrumInstrument,
-        EnemyKind, PatchCartridge, PianoRollPattern, PianoRollStep, SaveProfile, SoundcheckMode,
-        StageRank, SynthEngine, Waveform, WaveformKind,
+        Act1ZoneId, AoiPaletteId, BeatGrooveTier, BeatPattern, BiomeKind, DarkScale,
+        DrumInstrument, EnemyKind, EnemySpawnSpec, LevelDefinition, OwnedDialogueBeat,
+        PatchCartridge, PianoRollPattern, PianoRollStep, SaveProfile, SoundcheckMode, StageRank,
+        StepVelocity, SynthEngine, WaveDefinition, Waveform, WaveformKind,
     };
     use glam::Vec2;
 
@@ -764,11 +765,12 @@ mod tests {
         ]);
         world.apply_save_profile(&prof);
 
-        // Selecting Bank 2 & syncing back preserves Bank 0/1/2 without overwriting Bank 0
+        // Act I focuses on a single 4-Synth Rig (bank 0) while preserving rack_banks on save sync
         world.select_bank(1);
+        assert_eq!(world.snapshot().player.active_bank, 0);
         assert_eq!(
             world.slot_patch(1).map(|p| p.patch_name.as_str()),
-            Some("Bank1_Custom")
+            Some("Act1_Hirajoshi_Saw")
         );
         let mut synced = SaveProfile::default();
         world.sync_to_save_profile(&mut synced);
@@ -880,5 +882,274 @@ mod tests {
             "Rebalanced starter polyphony_cost should sit cleanly under 3.5 (got {})",
             s_full.polyphony_cost
         );
+    }
+
+    #[test]
+    fn beat_engine_emits_ghost_normal_accent_velocities_and_respects_mute_solo() {
+        let mut engine = BeatEngine::new();
+        let all_drums = DrumInstrument::ALL;
+        let mut pat = BeatPattern::new("DAW Velocity Test");
+        pat.set_velocity(DrumInstrument::Kick, 0, StepVelocity::Accent);
+        pat.set_velocity(DrumInstrument::Snare, 1, StepVelocity::Ghost);
+        pat.set_velocity(DrumInstrument::ClosedHat, 2, StepVelocity::Normal);
+
+        // Step 0 -> Kick Accent (1.22)
+        let (c0, _) = engine.step_on_sixteenth(&pat, 0, &all_drums, false, false);
+        assert!(c0.iter().any(|c| matches!(
+            c,
+            AudioCommand::TriggerDrum {
+                instrument: DrumInstrument::Kick,
+                velocity
+            } if (*velocity - 1.22).abs() < 1e-4
+        )));
+
+        // Step 1 -> Snare Ghost (0.45)
+        let (c1, _) = engine.step_on_sixteenth(&pat, 1, &all_drums, false, false);
+        assert!(c1.iter().any(|c| matches!(
+            c,
+            AudioCommand::TriggerDrum {
+                instrument: DrumInstrument::Snare,
+                velocity
+            } if (*velocity - 0.45).abs() < 1e-4
+        )));
+
+        // Step 2 -> ClosedHat Normal (0.92)
+        let (c2, _) = engine.step_on_sixteenth(&pat, 2, &all_drums, false, false);
+        assert!(c2.iter().any(|c| matches!(
+            c,
+            AudioCommand::TriggerDrum {
+                instrument: DrumInstrument::ClosedHat,
+                velocity
+            } if (*velocity - 0.92).abs() < 1e-4
+        )));
+
+        // Mute Kick -> step 0 produces no Kick
+        pat.muted[DrumInstrument::Kick.index()] = true;
+        let (c0_muted, _) = engine.step_on_sixteenth(&pat, 0, &all_drums, false, false);
+        assert!(c0_muted.is_empty());
+
+        // Unmute Kick, Solo Snare -> Kick step 0 stays silent, Snare step 1 plays!
+        pat.muted[DrumInstrument::Kick.index()] = false;
+        pat.soloed[DrumInstrument::Snare.index()] = true;
+        let (c0_solo, _) = engine.step_on_sixteenth(&pat, 0, &all_drums, false, false);
+        assert!(c0_solo.is_empty());
+        let (c1_solo, _) = engine.step_on_sixteenth(&pat, 1, &all_drums, false, false);
+        assert_eq!(c1_solo.len(), 1);
+    }
+
+    #[test]
+    fn custom_level_spawns_with_per_enemy_stat_overrides_and_dynamic_dialogue() {
+        let mut world = GameWorld::new();
+        assert!(
+            world.level_registry().loaded_from_disk,
+            "GameWorld should load RON level registry from disk in workspace"
+        );
+        assert_eq!(world.active_biome(), BiomeKind::WgStudio);
+
+        let custom = LevelDefinition {
+            id: "custom_arena_test".to_string(),
+            zone_id: Act1ZoneId::Stage1SpaetiRain,
+            stage_number: None,
+            display_name: "CUSTOM EDITOR TEST".to_string(),
+            subtitle: "Testing per-enemy overrides".to_string(),
+            biome: BiomeKind::KottiClub,
+            bpm: 140.0,
+            root_midi: 52,
+            scale: DarkScale::PhrygianDominant,
+            rain_level: 0.0,
+            arena_half_size: [12.0, 8.0],
+            entry_point: [-1.0, 0.0],
+            exit_point: Some([9.0, 0.0]),
+            studio_markers: None,
+            rail_surge: None,
+            obstacles: Vec::new(),
+            pylons: Vec::new(),
+            crates: Vec::new(),
+            pickups: Vec::new(),
+            waves: vec![WaveDefinition {
+                enemies: vec![EnemySpawnSpec {
+                    kind: EnemyKind::GroundHum,
+                    pos: [2.5, 0.0],
+                    hp_override: Some(999.0),
+                    shield_override: Some(250.0),
+                    poise_override: Some(140.0),
+                    gate_threshold_override: Some(40.0),
+                    damage_mult: 2.0,
+                    speed_mult: 1.5,
+                    custom_tag: Some("MiniBossHum".to_string()),
+                }],
+            }],
+            intel_enemies: "Overridden GroundHum".to_string(),
+            intel_reward: "Test".to_string(),
+            dialogue: vec![OwnedDialogueBeat {
+                speaker: "EDITOR".to_string(),
+                text: "Custom dialogue active!".to_string(),
+            }],
+            reward: Default::default(),
+        };
+
+        world.enter_custom_level(custom);
+        let snap = world.snapshot();
+        assert!(snap.is_custom_level);
+        assert_eq!(snap.biome, BiomeKind::KottiClub);
+        assert_eq!(snap.level_display_name, "CUSTOM EDITOR TEST");
+        assert_eq!(snap.narrative_speaker, "EDITOR");
+        assert_eq!(snap.narrative_text, "Custom dialogue active!");
+        assert!((snap.clock.bpm - 140.0).abs() < 0.01);
+
+        assert_eq!(snap.enemies.len(), 1);
+        let e = &snap.enemies[0];
+        assert_eq!(e.kind, EnemyKind::GroundHum);
+        assert!((e.max_hp - 999.0).abs() < 0.1);
+        assert!((e.max_shield - 250.0).abs() < 0.1);
+        assert!((e.max_poise - 140.0).abs() < 0.1);
+        assert!((e.gate_threshold - 40.0).abs() < 0.1);
+        assert!(!e.gate_breached);
+
+        // Step a few ticks and verify GroundHum moves at 1.5x speed (1.7 * 1.5 = 2.55 m/s)
+        world.step(&SimInput::default());
+        let snap2 = world.snapshot();
+        let speed = snap2.enemies[0].vel.length();
+        assert!(
+            (speed - (1.7 * 1.5)).abs() < 0.05,
+            "Expected overridden speed ~2.55, got {speed}"
+        );
+
+        // Verify damage_mult = 2.0 produces 24.0 damage SineRing hazard when GroundHum fires
+        // (initial cooldown 90 + telegraph 32 = ~125 ticks)
+        let mut saw_double_dmg_hazard = false;
+        for _ in 0..160 {
+            world.step(&SimInput::default());
+            let s = world.snapshot();
+            if !s.hazards.is_empty() {
+                // Move player out of hazard or just wait until player gets hit to check damage_taken
+            }
+            if s.player.hp < s.player.max_hp {
+                let dmg_taken = s.player.max_hp - s.player.hp;
+                assert!(
+                    (dmg_taken - 24.0).abs() < 0.1,
+                    "Expected 2.0x GroundHum damage (24.0), got {dmg_taken}"
+                );
+                saw_double_dmg_hazard = true;
+                break;
+            }
+        }
+        assert!(
+            saw_double_dmg_hazard,
+            "Expected overridden GroundHum (2.0x damage) to deal 24.0 HP damage"
+        );
+    }
+
+    #[test]
+    fn master_clock_nan_bpm_never_produces_nan_phase() {
+        let mut clock = MasterClock::new(f32::NAN);
+        assert!(clock.bpm.is_finite());
+        for _ in 0..120 {
+            clock.step();
+            assert!(clock.beat_phase.is_finite());
+            assert!(clock.beat_pulse.is_finite());
+        }
+
+        clock.set_bpm(f32::NAN);
+        assert!(clock.bpm.is_finite());
+        clock.set_bpm(f32::INFINITY);
+        assert!(clock.bpm.is_finite());
+        for _ in 0..120 {
+            clock.step();
+            assert!(clock.beat_phase.is_finite());
+        }
+    }
+
+    #[test]
+    fn custom_level_with_empty_waves_does_not_trigger_tick1_stage_clear() {
+        let mut world = GameWorld::new();
+        let custom = LevelDefinition {
+            id: "empty_sandbox_test".to_string(),
+            zone_id: Act1ZoneId::Stage1SpaetiRain,
+            stage_number: None,
+            display_name: "EMPTY SANDBOX".to_string(),
+            subtitle: "Zero waves exploration".to_string(),
+            biome: BiomeKind::SpaetiStreet,
+            bpm: 124.0,
+            root_midi: 57,
+            scale: DarkScale::Hirajoshi,
+            rain_level: 0.4,
+            arena_half_size: [12.0, 8.0],
+            entry_point: [0.0, 0.0],
+            exit_point: Some([10.0, 0.0]),
+            studio_markers: None,
+            rail_surge: None,
+            obstacles: Vec::new(),
+            pylons: Vec::new(),
+            crates: Vec::new(),
+            pickups: Vec::new(),
+            waves: Vec::new(),
+            intel_enemies: String::new(),
+            intel_reward: String::new(),
+            dialogue: Vec::new(),
+            reward: Default::default(),
+        };
+
+        world.enter_custom_level(custom);
+        for _ in 0..60 {
+            world.step(&SimInput::default());
+            assert!(
+                world.snapshot().stage_clear.is_none(),
+                "Empty-wave custom level must not trigger stage clear"
+            );
+        }
+    }
+
+    #[test]
+    fn rain_density_low_scales_set_ambience_on_enter_level_and_apply_settings() {
+        let mut world = GameWorld::new();
+        let low_settings = game_data::GameSettings {
+            rain_density: game_data::RainDensity::Low,
+            ..Default::default()
+        };
+        world.apply_settings(&low_settings);
+        assert!(world.enter_stage(Act1ZoneId::Stage1SpaetiRain));
+        let cmds = world.step(&SimInput::default());
+
+        let expected_base = world
+            .level_registry()
+            .level_for_zone(Act1ZoneId::Stage1SpaetiRain)
+            .expect("Stage 1 level present")
+            .rain_level;
+        assert!(expected_base > 0.0, "Stage 1 should have positive base rain_level");
+
+        let last_amb = cmds
+            .iter()
+            .rev()
+            .find_map(|c| match c {
+                AudioCommand::SetAmbience { active, rain_level } => Some((*active, *rain_level)),
+                _ => None,
+            })
+            .expect("Expected SetAmbience command on enter_zone");
+        assert!(last_amb.0);
+        assert!(
+            (last_amb.1 - expected_base * 0.35).abs() < 1e-4,
+            "Expected RainDensity::Low rain_level {}, got {}",
+            expected_base * 0.35,
+            last_amb.1
+        );
+
+        // Changing settings to High emits updated scaled SetAmbience on next step
+        let high_settings = game_data::GameSettings {
+            rain_density: game_data::RainDensity::High,
+            ..Default::default()
+        };
+        world.apply_settings(&high_settings);
+        let cmds_high = world.step(&SimInput::default());
+        let high_amb = cmds_high
+            .iter()
+            .rev()
+            .find_map(|c| match c {
+                AudioCommand::SetAmbience { active, rain_level } => Some((*active, *rain_level)),
+                _ => None,
+            })
+            .expect("Expected SetAmbience command on apply_settings");
+        assert!(high_amb.0);
+        assert!((high_amb.1 - expected_base).abs() < 1e-4);
     }
 }

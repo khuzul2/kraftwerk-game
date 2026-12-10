@@ -1416,6 +1416,7 @@ name = "game_data"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "log",
  "ron",
  "serde",
 ]
@@ -2005,6 +2006,27 @@ dependencies = [
  "euclid",
  "polycool",
  "smallvec",
+]
+
+[[package]]
+name = "level_editor"
+version = "0.1.0"
+dependencies = [
+ "anim_rig",
+ "egui",
+ "egui-wgpu",
+ "egui-winit",
+ "engine_core",
+ "env_logger",
+ "game_data",
+ "glam 0.30.10",
+ "log",
+ "png",
+ "pollster",
+ "synth_dsp",
+ "vector_render",
+ "wgpu",
+ "winit",
 ]
 
 [[package]]

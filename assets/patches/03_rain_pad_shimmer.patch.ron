@@ -26,5 +26,5 @@
             StereoPingPongDelay(time_ms: 350.0, feedback: 0.52, mix: 0.42),
         ],
     ),
-    visual_palette: ( stroke: "#4B3F82", emissive: "#00F5D4" ),
+    visual_palette: ( stroke: "#926CFF", emissive: "#00F5D4" ),
 )

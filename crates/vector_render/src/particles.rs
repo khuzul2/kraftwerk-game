@@ -2,7 +2,7 @@
 //! and directional camera shake (`kurbo` + `vello`, zero raster sprites).
 
 use engine_core::world::{RenderSnapshot, VisualEvent};
-use game_data::{Act1ZoneId, RainDensity};
+use game_data::{BiomeKind, RainDensity};
 use glam::{Vec2, Vec3};
 use kurbo::{Affine, BezPath, Cap, Ellipse, Join, Line, Point, Stroke};
 use vello::peniko::{Color, Fill};
@@ -188,8 +188,8 @@ impl VisualEffectsState {
         }
         self.shake_phase += dt * 76.0;
 
-        // Maintain deterministic Berlin rain pool for current zone + density
-        let target_drops = rain_count_for_zone(snapshot.zone, config.rain_density);
+        // Maintain deterministic Berlin rain pool for current biome + density
+        let target_drops = rain_count_for_biome(snapshot.biome, config.rain_density);
         if self.rain_drops.len() > target_drops {
             self.rain_drops.truncate(target_drops);
         }
@@ -221,7 +221,7 @@ impl VisualEffectsState {
         }
 
         // Outdoor wet puddle impact ripples
-        if is_outdoor_rain_zone(snapshot.zone) {
+        if is_outdoor_rain_biome(snapshot.biome) {
             let splash_rate = match config.rain_density {
                 RainDensity::Low => 10.0,
                 RainDensity::Medium => 22.0,
@@ -391,11 +391,11 @@ impl VisualEffectsState {
         &self,
         base: &mut vello::Scene,
         emissive: &mut vello::Scene,
-        zone: Act1ZoneId,
+        biome: BiomeKind,
         viewport: Vec2,
         iso: Isometric2To1,
     ) {
-        if !is_outdoor_rain_zone(zone) || self.puddle_ripples.is_empty() {
+        if !is_outdoor_rain_biome(biome) || self.puddle_ripples.is_empty() {
             return;
         }
         let scale = iso.effective_scale() as f64;
@@ -542,23 +542,23 @@ impl VisualEffectsState {
     }
 
     /// Draws diagonal Berlin rain streaks across outdoor stages, subtle tunnel drips in U8,
-    /// and window-clipped rain inside `NeukoellnWgStudio`.
+    /// and window-clipped rain inside `WgStudio`.
     pub fn draw_rain(
         &self,
         base: &mut vello::Scene,
         emissive: &mut vello::Scene,
-        zone: Act1ZoneId,
+        biome: BiomeKind,
         viewport: Vec2,
         iso: Isometric2To1,
     ) {
-        if self.rain_drops.is_empty() || zone == Act1ZoneId::Act1Victory {
+        if self.rain_drops.is_empty() {
             return;
         }
         let w = viewport.x as f64;
         let h = viewport.y as f64;
         let z = iso.zoom as f64;
 
-        if zone == Act1ZoneId::NeukoellnWgStudio {
+        if biome == BiomeKind::WgStudio {
             // Clip subtle diagonal rain inside the tall Altbau studio window polygon
             let scale = iso.effective_scale() as f64;
             let center_pt = iso.project_ground(Vec2::ZERO, viewport);
@@ -592,7 +592,7 @@ impl VisualEffectsState {
             return;
         }
 
-        let is_tunnel = zone == Act1ZoneId::Stage5UBahnTunnel;
+        let is_tunnel = biome == BiomeKind::UBahnTunnel;
         for drop in &self.rain_drops {
             let x0 = drop.nx as f64 * w;
             let y0 = drop.ny as f64 * h;
@@ -648,23 +648,19 @@ impl VisualEffectsState {
     }
 }
 
-fn is_outdoor_rain_zone(zone: Act1ZoneId) -> bool {
-    !matches!(
-        zone,
-        Act1ZoneId::NeukoellnWgStudio | Act1ZoneId::Stage5UBahnTunnel | Act1ZoneId::Act1Victory
-    )
+fn is_outdoor_rain_biome(biome: BiomeKind) -> bool {
+    !matches!(biome, BiomeKind::WgStudio | BiomeKind::UBahnTunnel)
 }
 
-fn rain_count_for_zone(zone: Act1ZoneId, density: RainDensity) -> usize {
+fn rain_count_for_biome(biome: BiomeKind, density: RainDensity) -> usize {
     let base = match density {
         RainDensity::Low => 40,
         RainDensity::Medium => 90,
         RainDensity::High => 160,
     };
-    match zone {
-        Act1ZoneId::NeukoellnWgStudio => (base / 4).max(10),
-        Act1ZoneId::Stage5UBahnTunnel => (base / 3).max(12),
-        Act1ZoneId::Act1Victory => 0,
+    match biome {
+        BiomeKind::WgStudio => (base / 4).max(10),
+        BiomeKind::UBahnTunnel => (base / 3).max(12),
         _ => base,
     }
 }

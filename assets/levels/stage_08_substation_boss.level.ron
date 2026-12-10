@@ -1,0 +1,60 @@
+(
+    id: "stage_08_substation_boss",
+    zone_id: Stage8SubstationBoss,
+    stage_number: Some(8),
+    display_name: "STAGE 8 · SUBSTATION 09",
+    subtitle: "Act I Boss: The Eviction Transformer — Shatter Capacitor Towers & trigger Half-Time Drop.",
+    biome: SubstationBoss,
+    bpm: 138.0,
+    root_midi: 52,
+    scale: Phrygian,
+    rain_level: 0.0,
+    arena_half_size: (13.5, 9.5),
+    entry_point: (-8.5, 0.0),
+    exit_point: None,
+    studio_markers: None,
+    rail_surge: None,
+    obstacles: [
+        (kind: ConcretePillar, pos: (-3.6, -3.5), radius: 0.95),
+        (kind: ConcretePillar, pos: (-3.6, 3.5), radius: 0.95),
+    ],
+    pylons: [
+        (pos: (0.0, -5.6)),
+        (pos: (0.0, 5.6)),
+    ],
+    crates: [
+        (pos: (-6.0, -5.8), hp: 20.0, drop: BatteryHp(28.0)),
+        (pos: (-6.0, 5.8), hp: 20.0, drop: CryoHeatVent),
+    ],
+    pickups: [],
+    waves: [
+        (
+            enemies: [
+                (kind: EvictionTransformerBoss, pos: (5.5, 0.0)),
+                (kind: CapacitorTower, pos: (-7.5, -5.2)),
+                (kind: CapacitorTower, pos: (-7.5, 5.2)),
+                (kind: CapacitorTower, pos: (8.0, -5.2)),
+                (kind: CapacitorTower, pos: (8.0, 5.2)),
+            ],
+        ),
+    ],
+    intel_enemies: "BOSS: The Eviction Transformer + 4 Capacitor Towers",
+    intel_reward: "400 Shards · Palettes: Berlin Acid & Sodium Industrial · Act I Clear",
+    dialogue: [
+        (
+            speaker: "SUBSTATION 09",
+            text: "50 HZ OVERLOAD // UNAUTHORIZED SIGNAL DETECTED — INITIATING PHRYGIAN LOCKDOWN.",
+        ),
+        (
+            speaker: "AOI",
+            text: "Cut the Capacitor Towers, lock the groove, and drop the tempo when Crowd Resonance hits 100%.",
+        ),
+    ],
+    reward: (
+        shards: 400,
+        unlock_osc: None,
+        unlock_drum: None,
+        unlock_palette: Some(BerlinAcid),
+        unlocks_b_side: false,
+    ),
+)
