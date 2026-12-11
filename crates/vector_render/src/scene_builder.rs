@@ -63,17 +63,17 @@ pub mod palette {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct AoiPaletteColors {
-    sleeve_lit: Color,
-    sleeve_shadow: Color,
-    accent: Color,
-    sneaker_upper: Color,
-    sneaker_sole: Color,
-    afterimage: Color,
-    is_custom_tint: bool,
+pub(crate) struct AoiPaletteColors {
+    pub sleeve_lit: Color,
+    pub sleeve_shadow: Color,
+    pub accent: Color,
+    pub sneaker_upper: Color,
+    pub sneaker_sole: Color,
+    pub afterimage: Color,
+    pub is_custom_tint: bool,
 }
 
-fn aoi_palette_colors(id: AoiPaletteId) -> AoiPaletteColors {
+pub(crate) fn aoi_palette_colors(id: AoiPaletteId) -> AoiPaletteColors {
     match id {
         AoiPaletteId::OliveClassic => AoiPaletteColors {
             sleeve_lit: palette::AOI_JACKET_OLIVE,
@@ -189,6 +189,8 @@ pub struct SceneComposer {
     pub vfx: VisualEffectsState,
     pub effects_config: RenderEffectsConfig,
     pub draw_world_boss_bar: bool,
+    pub sidescroll_cam: crate::projection::SideScrollCamera,
+    sidescroll_cam_initialized: bool,
     pub base_scene: vello::Scene,
     pub emissive_scene: vello::Scene,
     sort_items: Vec<(DepthSortKey, SortItem)>,
@@ -242,6 +244,8 @@ impl SceneComposer {
             vfx: VisualEffectsState::new(),
             effects_config: RenderEffectsConfig::default(),
             draw_world_boss_bar: false,
+            sidescroll_cam: crate::projection::SideScrollCamera::default(),
+            sidescroll_cam_initialized: false,
             base_scene: vello::Scene::new(),
             emissive_scene: vello::Scene::new(),
             sort_items: Vec::with_capacity(128),
@@ -260,7 +264,8 @@ impl SceneComposer {
         self.vfx.step(snapshot, &self.effects_config, dt);
     }
 
-    /// Composes `base_scene` and `emissive_scene` using a smooth default 2:1 isometric camera.
+    /// Composes `base_scene` and `emissive_scene` using a smooth default 2:1 isometric camera
+    /// (or automatically dispatches to 2.5D side-scrolling when `snapshot.sidescroll.is_some()`).
     pub fn compose(
         &mut self,
         snapshot: &RenderSnapshot,
@@ -269,8 +274,116 @@ impl SceneComposer {
         viewport: Vec2,
         svg: &SvgLibrary,
     ) -> (&vello::Scene, &vello::Scene) {
+        if snapshot.sidescroll.is_some() {
+            return self.compose_sidescroll_snapshot(snapshot, aoi_pose, telemetry, viewport, svg);
+        }
         let iso = studio_aware_camera(snapshot, viewport, snapshot.workbench_open);
         self.compose_with_camera(snapshot, aoi_pose, telemetry, viewport, iso, svg)
+    }
+
+    /// Composes the Fixed 2D Illustrated Studio Hub directly into `SceneComposer`'s reusable scenes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compose_studio_2d(
+        &mut self,
+        viewport: Vec2,
+        act_id: u8,
+        hovered_hotspot: Option<crate::studio_2d::StudioHotspotId>,
+        selected_hotspot: Option<crate::studio_2d::StudioHotspotId>,
+        active_channels: [bool; 8],
+        telemetry: &AudioTelemetry,
+        clock_phase: f32,
+        time_secs: f32,
+        aoi_palette: AoiPaletteId,
+    ) -> (&vello::Scene, &vello::Scene) {
+        self.base_scene.reset();
+        self.emissive_scene.reset();
+        self.sort_items.clear();
+        crate::studio_2d::compose_fixed_2d_studio(
+            &mut self.base_scene,
+            &mut self.emissive_scene,
+            viewport,
+            act_id,
+            hovered_hotspot,
+            selected_hotspot,
+            active_channels,
+            telemetry,
+            clock_phase,
+            time_secs,
+            aoi_palette,
+        );
+        (&self.base_scene, &self.emissive_scene)
+    }
+
+    /// Composes a live 2.5D side-scrolling scene with an explicit [`crate::projection::SideScroll25D`] camera.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compose_sidescroll_with_camera(
+        &mut self,
+        snapshot: &RenderSnapshot,
+        ss: &engine_core::world::SideScrollSnapshot,
+        aoi_pose: &AoiRigPose,
+        telemetry: &AudioTelemetry,
+        viewport: Vec2,
+        cam: crate::projection::SideScroll25D,
+        svg: &SvgLibrary,
+    ) -> (&vello::Scene, &vello::Scene) {
+        self.base_scene.reset();
+        self.emissive_scene.reset();
+        self.sort_items.clear();
+        crate::sidescroll::compose_sidescroll_from_snapshot(
+            &mut self.base_scene,
+            &mut self.emissive_scene,
+            snapshot,
+            ss,
+            aoi_pose,
+            telemetry,
+            viewport,
+            cam,
+            svg,
+        );
+        (&self.base_scene, &self.emissive_scene)
+    }
+
+    fn compose_sidescroll_snapshot(
+        &mut self,
+        snapshot: &RenderSnapshot,
+        aoi_pose: &AoiRigPose,
+        telemetry: &AudioTelemetry,
+        viewport: Vec2,
+        svg: &SvgLibrary,
+    ) -> (&vello::Scene, &vello::Scene) {
+        self.base_scene.reset();
+        self.emissive_scene.reset();
+        self.sort_items.clear();
+        if let Some(ss) = snapshot.sidescroll.as_ref() {
+            if !self.sidescroll_cam_initialized
+                || self.sidescroll_cam.pos.distance(snapshot.player.pos) > 12.0
+            {
+                self.sidescroll_cam = crate::projection::SideScrollCamera::new(snapshot.player.pos);
+                self.sidescroll_cam_initialized = true;
+            }
+            self.sidescroll_cam.update(
+                snapshot.player.pos,
+                snapshot.player.vel,
+                ss.player_facing,
+                ss.player_grounded,
+                ss.vista_zoom_target,
+                ss.camera_bounds,
+                1.0 / 120.0,
+            );
+            let cam = self.sidescroll_cam.projection(viewport);
+            crate::sidescroll::compose_sidescroll_from_snapshot(
+                &mut self.base_scene,
+                &mut self.emissive_scene,
+                snapshot,
+                ss,
+                aoi_pose,
+                telemetry,
+                viewport,
+                cam,
+                svg,
+            );
+        }
+        (&self.base_scene, &self.emissive_scene)
     }
 
     /// Composes a live 2:1 isometric preview scene directly from an editor [`LevelDefinition`]
@@ -287,10 +400,56 @@ impl SceneComposer {
         let snapshot = preview_snapshot_from_level(level, catalog, active_wave_filter);
         let aoi_pose = AoiRigState::sample_animation_frame(AoiAnimState::Idle, 0, 8);
         let telemetry = AudioTelemetry::default();
+        if level.perspective == game_data::StagePerspective::SideScroll25D {
+            let cam = crate::projection::SideScroll25D::for_viewport(
+                Vec2::new(level.entry_point[0], level.entry_point[1] + 1.8),
+                1.0,
+            );
+            let state = crate::sidescroll::SideScrollVisualState {
+                scale: level.scale,
+                ..Default::default()
+            };
+            return self.compose_sidescroll_level(
+                level, &snapshot, &state, &aoi_pose, &telemetry, viewport, cam, svg,
+            );
+        }
         self.compose_with_camera(&snapshot, &aoi_pose, &telemetry, viewport, iso, svg)
     }
 
-    /// Composes `base_scene` and `emissive_scene` with an explicit [`Isometric2To1`] camera.
+    /// Composes a 6-band *Gris*-inspired 2.5D side-scrolling scene (or Anechoic Chamber)
+    /// into `base_scene` and `emissive_scene`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compose_sidescroll_level(
+        &mut self,
+        level: &LevelDefinition,
+        snapshot: &RenderSnapshot,
+        state: &crate::sidescroll::SideScrollVisualState,
+        aoi_pose: &AoiRigPose,
+        telemetry: &AudioTelemetry,
+        viewport: Vec2,
+        cam: crate::projection::SideScroll25D,
+        svg: &SvgLibrary,
+    ) -> (&vello::Scene, &vello::Scene) {
+        self.base_scene.reset();
+        self.emissive_scene.reset();
+        self.sort_items.clear();
+        crate::sidescroll::compose_sidescroll_scene(
+            &mut self.base_scene,
+            &mut self.emissive_scene,
+            level,
+            snapshot,
+            state,
+            aoi_pose,
+            telemetry,
+            viewport,
+            cam,
+            svg,
+        );
+        (&self.base_scene, &self.emissive_scene)
+    }
+
+    /// Composes `base_scene` and `emissive_scene` with an explicit [`Isometric2To1`] camera
+    /// (automatically dispatching to 2.5D side-scrolling when `snapshot.sidescroll.is_some()`).
     pub fn compose_with_camera(
         &mut self,
         snapshot: &RenderSnapshot,
@@ -300,6 +459,9 @@ impl SceneComposer {
         iso: Isometric2To1,
         svg: &SvgLibrary,
     ) -> (&vello::Scene, &vello::Scene) {
+        if snapshot.sidescroll.is_some() {
+            return self.compose_sidescroll_snapshot(snapshot, aoi_pose, telemetry, viewport, svg);
+        }
         self.base_scene.reset();
         self.emissive_scene.reset();
         self.sort_items.clear();
@@ -1013,6 +1175,8 @@ pub fn preview_snapshot_from_level(
         highest_unlocked_stage: 1,
         b_side_unlocked: false,
         stage_clear: None,
+        spectrum: engine_core::SpectrumState::default(),
+        sidescroll: None,
     }
 }
 
@@ -2298,7 +2462,7 @@ fn draw_aoi(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_aoi_leg(
+pub(crate) fn draw_aoi_leg(
     base: &mut vello::Scene,
     emissive: &mut vello::Scene,
     leg: &anim_rig::TwoBoneSolution,
@@ -2397,7 +2561,7 @@ fn draw_aoi_leg(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_aoi_arm(
+pub(crate) fn draw_aoi_arm(
     base: &mut vello::Scene,
     emissive: &mut vello::Scene,
     arm: &anim_rig::TwoBoneSolution,
@@ -2456,7 +2620,7 @@ fn draw_aoi_arm(
     );
 }
 
-fn stroke_outlined_limb(
+pub(crate) fn stroke_outlined_limb(
     scene: &mut vello::Scene,
     a: Point,
     b: Point,
@@ -2483,7 +2647,7 @@ fn stroke_outlined_limb(
     );
 }
 
-fn stroke_verlet_ribbon(
+pub(crate) fn stroke_verlet_ribbon(
     scene: &mut vello::Scene,
     path: &BezPath,
     xform: Affine,
@@ -2662,6 +2826,31 @@ fn draw_enemy(
 ) {
     let ground = iso.project_ground(enemy.pos, viewport);
     let zoom = iso.zoom as f64;
+    draw_enemy_at_ground(
+        base,
+        emissive,
+        enemy,
+        precomputed_glitch,
+        snapshot,
+        telemetry,
+        ground,
+        zoom,
+        svg,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_enemy_at_ground(
+    base: &mut vello::Scene,
+    emissive: &mut vello::Scene,
+    enemy: &engine_core::world::EnemySnapshot,
+    precomputed_glitch: Option<&[BezPath]>,
+    snapshot: &RenderSnapshot,
+    telemetry: &AudioTelemetry,
+    ground: Point,
+    zoom: f64,
+    svg: &SvgLibrary,
+) {
     let rig_pose = compute_enemy_rig_pose(
         enemy.kind,
         snapshot.tick,
@@ -3448,7 +3637,7 @@ fn draw_enemy_status_bar(
     }
 }
 
-fn draw_boss_phase_bar(
+pub(crate) fn draw_boss_phase_bar(
     base: &mut vello::Scene,
     emissive: &mut vello::Scene,
     boss: &engine_core::world::EnemySnapshot,
@@ -3869,6 +4058,18 @@ fn draw_slide_ribbon(
     let start = iso.project_point(Vec3::new(ribbon.start.x, ribbon.start.y, 0.75), viewport);
     let end = iso.project_point(Vec3::new(ribbon.end.x, ribbon.end.y, 0.75), viewport);
     let z = iso.zoom as f64;
+    draw_slide_ribbon_points(base, emissive, ribbon, telemetry, start, end, z);
+}
+
+pub(crate) fn draw_slide_ribbon_points(
+    base: &mut vello::Scene,
+    emissive: &mut vello::Scene,
+    ribbon: &engine_core::world::SlideRibbonSnapshot,
+    telemetry: &AudioTelemetry,
+    start: Point,
+    end: Point,
+    z: f64,
+) {
     let path = construct_slide_ribbon(start, end, &telemetry.waveform, 16.0 * z);
 
     let stroke_col = palette::with_alpha(palette::rgba(ribbon.stroke_rgba), ribbon.alpha * 0.85);
@@ -3907,6 +4108,18 @@ fn draw_waveform_attack(
     let origin = iso.project_point(Vec3::new(attack.origin.x, attack.origin.y, 0.85), viewport);
     let target = iso.project_point(Vec3::new(attack.pos.x, attack.pos.y, 0.85), viewport);
     let z = iso.zoom as f64;
+    draw_waveform_attack_points(base, emissive, attack, telemetry, origin, target, z);
+}
+
+pub(crate) fn draw_waveform_attack_points(
+    base: &mut vello::Scene,
+    emissive: &mut vello::Scene,
+    attack: &engine_core::world::AttackSnapshot,
+    telemetry: &AudioTelemetry,
+    origin: Point,
+    target: Point,
+    z: f64,
+) {
     let fade = (1.0 - attack.age_norm * 0.55).clamp(0.2, 1.0);
 
     let mut blended = [0.0_f32; 48];
@@ -4229,7 +4442,7 @@ fn draw_floating_texts(
     }
 }
 
-fn append_vector_glyph(path: &mut BezPath, ch: char, x: f64, y: f64, w: f64, h: f64) {
+pub(crate) fn append_vector_glyph(path: &mut BezPath, ch: char, x: f64, y: f64, w: f64, h: f64) {
     let mut seg = |x0: f64, y0: f64, x1: f64, y1: f64| {
         path.move_to(Point::new(x + x0 * w, y + y0 * h));
         path.line_to(Point::new(x + x1 * w, y + y1 * h));
@@ -4449,7 +4662,100 @@ fn append_vector_glyph(path: &mut BezPath, ch: char, x: f64, y: f64, w: f64, h: 
             seg(0.1, 0.1, 0.25, 0.25);
             seg(0.75, 0.75, 0.9, 0.9);
         }
+        '[' => {
+            seg(0.7, 0.0, 0.3, 0.0);
+            seg(0.3, 0.0, 0.3, 1.0);
+            seg(0.3, 1.0, 0.7, 1.0);
+        }
+        ']' => {
+            seg(0.3, 0.0, 0.7, 0.0);
+            seg(0.7, 0.0, 0.7, 1.0);
+            seg(0.7, 1.0, 0.3, 1.0);
+        }
+        'J' => {
+            seg(0.75, 0.0, 0.75, 0.8);
+            seg(0.75, 0.8, 0.5, 1.0);
+            seg(0.5, 1.0, 0.15, 0.8);
+        }
+        'Q' => {
+            seg(0.0, 0.0, 1.0, 0.0);
+            seg(1.0, 0.0, 1.0, 1.0);
+            seg(1.0, 1.0, 0.0, 1.0);
+            seg(0.0, 1.0, 0.0, 0.0);
+            seg(0.55, 0.55, 1.05, 1.05);
+        }
         _ => {}
+    }
+}
+
+/// Draws crisp stroked vector text centered at `center` using `append_vector_glyph`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_vector_text_centered(
+    base: &mut vello::Scene,
+    emissive: Option<&mut vello::Scene>,
+    text: &str,
+    center: Point,
+    scale: f64,
+    fill_col: Color,
+    outline_col: Option<Color>,
+    emissive_alpha: f32,
+) {
+    if text.is_empty() {
+        return;
+    }
+    let glyph_w = 8.0 * scale;
+    let glyph_h = 12.0 * scale;
+    let advance = 10.8 * scale;
+    let char_count = text.chars().count();
+    let total_w = (char_count as f64 * advance - (advance - glyph_w)).max(glyph_w);
+    let start_x = center.x - total_w * 0.5;
+    let top_y = center.y - glyph_h * 0.5;
+
+    let mut text_path = BezPath::new();
+    for (idx, ch) in text.chars().enumerate() {
+        let gx = start_x + idx as f64 * advance;
+        append_vector_glyph(
+            &mut text_path,
+            ch.to_ascii_uppercase(),
+            gx,
+            top_y,
+            glyph_w,
+            glyph_h,
+        );
+    }
+
+    if let Some(out) = outline_col {
+        base.stroke(
+            &Stroke::new(3.4 * scale)
+                .with_caps(Cap::Round)
+                .with_join(Join::Round),
+            Affine::IDENTITY,
+            out,
+            None,
+            &text_path,
+        );
+    }
+    base.stroke(
+        &Stroke::new(1.8 * scale)
+            .with_caps(Cap::Round)
+            .with_join(Join::Round),
+        Affine::IDENTITY,
+        fill_col,
+        None,
+        &text_path,
+    );
+    if let Some(emit) = emissive {
+        if emissive_alpha > 0.01 {
+            emit.stroke(
+                &Stroke::new(2.2 * scale)
+                    .with_caps(Cap::Round)
+                    .with_join(Join::Round),
+                Affine::IDENTITY,
+                palette::with_alpha(fill_col, emissive_alpha),
+                None,
+                &text_path,
+            );
+        }
     }
 }
 

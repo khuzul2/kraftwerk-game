@@ -93,6 +93,11 @@ pub fn command_to_dsp_message(cmd: &AudioCommand) -> Option<DspMessage> {
             active: *active,
             rain_level: *rain_level,
         }),
+        AudioCommand::SetChannelActive { channel, active } => Some(DspMessage::SetChannelActive {
+            channel: *channel,
+            active: *active,
+        }),
+        AudioCommand::SetChannelMask(mask) => Some(DspMessage::SetChannelMask(*mask)),
         AudioCommand::SfxEvent(kind) => Some(DspMessage::Sfx(sfx_to_dsp(*kind))),
     }
 }
@@ -110,7 +115,9 @@ pub fn dispatch_audio_commands(commands: &[AudioCommand], audio: &mut AudioHandl
 #[inline]
 pub fn zone_music_intensity(zone: Act1ZoneId) -> f32 {
     match zone {
-        Act1ZoneId::NeukoellnWgStudio | Act1ZoneId::Act1Victory => 0.25,
+        Act1ZoneId::NeukoellnWgStudio
+        | Act1ZoneId::AnechoicChamber
+        | Act1ZoneId::Act1Victory => 0.25,
         Act1ZoneId::Stage1SpaetiRain => 0.55,
         Act1ZoneId::Stage2BackAlley => 0.65,
         Act1ZoneId::Stage3AltbauHinterhof => 0.72,
@@ -162,6 +169,7 @@ pub fn sync_rack_to_audio(world: &GameWorld, audio: &mut AudioHandle) {
         intensity: zone_music_intensity(zone),
         half_time: world.clock().is_half_time(),
     });
+    let _ = audio.send(DspMessage::SetChannelMask(world.channel_mask()));
 }
 
 /// Pushes a custom standalone `LevelDefinition`'s BPM, Dark Scale, and rain ambience to `synth_dsp`.

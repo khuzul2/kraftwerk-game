@@ -5,14 +5,26 @@ pub mod gpu_renderer;
 pub mod particles;
 pub mod projection;
 pub mod scene_builder;
+pub mod sidescroll;
+pub mod studio_2d;
 pub mod svg_assets;
 pub mod waveform;
 
 pub use gpu_renderer::{HeadlessGpu, RenderError, VectorGpuRenderer};
 pub use particles::{RenderEffectsConfig, VisualEffectsState};
-pub use projection::{DepthSortKey, Isometric2To1, Projection25D, RenderLayer};
+pub use projection::{
+    DepthSortKey, Isometric2To1, Projection25D, RenderLayer, SideScroll25D, SideScrollCamera,
+};
 pub use scene_builder::{
     palette, preview_snapshot_from_level, studio_aware_camera, SceneComposer, StaticEnvCache,
+};
+pub use sidescroll::{
+    compose_sidescroll_from_snapshot, compose_sidescroll_scene, draw_aoi_sidescroll,
+    SideScrollVisualState,
+};
+pub use studio_2d::{
+    compose_fixed_2d_studio, hit_test_studio_hotspot, studio_2d_hotspots, StudioHotspot,
+    StudioHotspotId,
 };
 pub use svg_assets::{SvgAsset, SvgLibrary, SvgLoadError};
 pub use waveform::{
@@ -243,5 +255,140 @@ mod tests {
                 "empty preview base scene for {biome:?}"
             );
         }
+    }
+
+    #[test]
+    fn sidescroll_projection_roundtrip_and_parallax_monotonicity() {
+        let viewport = Vec2::new(1920.0, 1080.0);
+        let cam = SideScroll25D::for_viewport(Vec2::new(14.5, 6.2), 0.85);
+
+        let points = [
+            Vec2::ZERO,
+            Vec2::new(14.5, 6.2),
+            Vec2::new(-12.25, 3.75),
+            Vec2::new(42.0, -4.5),
+            Vec2::new(100.0, 22.0),
+        ];
+        for world_xy in points {
+            let p = cam.project(Vec3::new(world_xy.x, world_xy.y, 0.0), viewport);
+            assert!(p.is_finite());
+            let recovered = cam.screen_to_world_plane(Vec2::new(p.x, p.y), viewport);
+            assert!(
+                (recovered - world_xy).length() < 1e-3,
+                "SideScroll25D roundtrip mismatch: world={world_xy:?} -> recovered={recovered:?}"
+            );
+        }
+
+        // Verify +X right, +Y up
+        let p0 = cam.project(Vec3::ZERO, viewport);
+        let px = cam.project(Vec3::X, viewport);
+        let py = cam.project(Vec3::Y, viewport);
+        assert!(px.x > p0.x && (px.y - p0.y).abs() < 1e-4);
+        assert!(py.y < p0.y && (py.x - p0.x).abs() < 1e-4);
+
+        // Verify monotonic parallax_factor from foreground z=-0.4 through distant z=7.0
+        let zs = [-0.4_f32, 0.0, 0.9, 2.2, 4.5, 7.0];
+        for pair in zs.windows(2) {
+            let pf_near = cam.parallax_factor(pair[0]);
+            let pf_far = cam.parallax_factor(pair[1]);
+            assert!(
+                pf_near > pf_far && pf_far > 0.0,
+                "parallax_factor must decrease strictly with depth: z={} ({pf_near}) vs z={} ({pf_far})",
+                pair[0],
+                pair[1]
+            );
+        }
+        assert!((cam.parallax_factor(0.0) - 1.0).abs() < 1e-6);
+        assert!((cam.stroke_scale(0.0) - 1.0).abs() < 1e-6);
+        assert!(cam.stroke_scale(4.5) < 1.0);
+        let bev = cam.bevel_offset(0.6, viewport);
+        assert!(bev.x > 0.0 && bev.y < 0.0);
+    }
+
+    #[test]
+    fn sidescroll_camera_bounds_clamping_and_vista_zoom_convergence() {
+        use game_data::WorldRect;
+
+        let bounds = WorldRect::new([0.0, 0.0], [50.0, 20.0]);
+        let mut cam = SideScrollCamera::new(Vec2::new(2.0, 1.0));
+
+        // 1. Vista zoom convergence toward 0.62x + bounds clamping on left edge
+        for _ in 0..240 {
+            cam.update(
+                Vec2::new(-10.0, -5.0),
+                Vec2::new(-8.0, 0.0),
+                -1.0,
+                true,
+                0.62,
+                Some(bounds),
+                1.0 / 60.0,
+            );
+        }
+        assert!(cam.pos.x >= bounds.min[0] && cam.pos.x <= bounds.max[0]);
+        assert!(cam.pos.y >= bounds.min[1] && cam.pos.y <= bounds.max[1]);
+        assert!(
+            (cam.zoom - 0.62).abs() < 0.02,
+            "Vista zoom did not converge to 0.62: got {}",
+            cam.zoom
+        );
+
+        // 2. Micro-hop vertical stability when !grounded within threshold
+        let mut hop_cam = SideScrollCamera::new(Vec2::new(20.0, 2.0));
+        for _ in 0..60 {
+            hop_cam.update(Vec2::new(20.0, 2.0), Vec2::ZERO, 1.0, true, 1.0, None, 1.0 / 60.0);
+        }
+        let y_before = hop_cam.anchor_y;
+        hop_cam.update(
+            Vec2::new(20.0, 2.9),
+            Vec2::new(0.0, 4.0),
+            1.0,
+            false,
+            1.0,
+            None,
+            1.0 / 60.0,
+        );
+        assert!(
+            (hop_cam.anchor_y - y_before).abs() < 1e-4,
+            "Small jump must not cause vertical camera micro-hop jitter"
+        );
+    }
+
+    #[test]
+    fn studio_2d_hotspots_are_normalized_and_scene_renders() {
+        use game_data::AoiPaletteId;
+        use synth_dsp::telemetry::AudioTelemetry;
+
+        let hotspots = studio_2d_hotspots();
+        assert_eq!(hotspots.len(), 9);
+        for hs in hotspots {
+            let [x0, y0, x1, y1] = hs.norm_rect;
+            assert!(x0 >= 0.0 && x0 < x1 && x1 <= 1.0);
+            assert!(y0 >= 0.0 && y0 < y1 && y1 <= 1.0);
+            let center = Vec2::new((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+            assert_eq!(hit_test_studio_hotspot(center), Some((hs.id, hs.norm_rect)));
+        }
+        let right_mon = Vec2::new(0.91, 0.66);
+        let hit_right = hit_test_studio_hotspot(right_mon).expect("right monitor hit");
+        assert_eq!(hit_right.0, StudioHotspotId::StudioMonitors);
+        assert!(hit_right.1[0] > 0.8);
+
+        let mut base = vello::Scene::new();
+        let mut emit = vello::Scene::new();
+        let tel = AudioTelemetry::default();
+        compose_fixed_2d_studio(
+            &mut base,
+            &mut emit,
+            Vec2::new(1280.0, 720.0),
+            1,
+            Some(StudioHotspotId::LeadSynth),
+            Some(StudioHotspotId::StageCorkboard),
+            [true, true, true, true, false, false, false, false],
+            &tel,
+            0.35,
+            1.2,
+            AoiPaletteId::OliveClassic,
+        );
+        assert!(!base.encoding().is_empty());
+        assert!(!emit.encoding().is_empty());
     }
 }

@@ -523,4 +523,108 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn all_ten_sidescroll_parkour_and_combat_states_are_finite_and_distinct() {
+        let states = [
+            AoiAnimState::JumpAscend,
+            AoiAnimState::DoubleJumpSpin,
+            AoiAnimState::FallDescend,
+            AoiAnimState::WallSlide,
+            AoiAnimState::LedgeHang,
+            AoiAnimState::LedgeVault,
+            AoiAnimState::LadderClimb,
+            AoiAnimState::AirDash,
+            AoiAnimState::BassGuard,
+            AoiAnimState::BassSlam,
+        ];
+
+        let mut poses = Vec::with_capacity(states.len());
+        for state in states {
+            let pose = AoiRigState::sample_animation_frame(state, 10, 20);
+            assert_eq!(pose.anim_state, state);
+            assert!(vec2_is_finite(pose.pelvis));
+            assert!(vec2_is_finite(pose.torso_top));
+            assert!(pose.torso_tilt_rad.is_finite());
+            assert!(vec2_is_finite(pose.head_pos));
+            assert!(pose.head_tilt_rad.is_finite());
+            assert!(two_bone_is_finite(&pose.left_leg));
+            assert!(two_bone_is_finite(&pose.right_leg));
+            assert!(two_bone_is_finite(&pose.left_arm));
+            assert!(two_bone_is_finite(&pose.right_arm));
+            assert!(vec2_is_finite(pose.synth_emitter_pos));
+            for hp in &pose.hair_paths {
+                assert!(bez_path_is_finite(hp));
+                assert!(!hp.elements().is_empty());
+            }
+            assert!(bez_path_is_finite(&pose.jacket_tail_path));
+            for cp in &pose.cable_paths {
+                assert!(bez_path_is_finite(cp));
+            }
+            assert!(bez_path_is_finite(&pose.headphone_path));
+            poses.push(pose);
+        }
+
+        // LedgeHang: both hands reaching above head (`-Y` is up in rig space)
+        let ledge_hang = &poses[4];
+        assert!(
+            ledge_hang.left_arm.end.y < ledge_hang.head_pos.y
+                && ledge_hang.right_arm.end.y < ledge_hang.head_pos.y,
+            "LedgeHang hands must reach above head: left={}, right={}, head={}",
+            ledge_hang.left_arm.end.y,
+            ledge_hang.right_arm.end.y,
+            ledge_hang.head_pos.y
+        );
+
+        // JumpAscend distinct from FallDescend (tucked knee vs outstretched legs + forward lean vs glide)
+        let jump_ascend = &poses[0];
+        let fall_descend = &poses[2];
+        assert!(jump_ascend.left_leg.end.y < fall_descend.left_leg.end.y - 12.0);
+        assert!(jump_ascend.torso_tilt_rad > fall_descend.torso_tilt_rad + 0.15);
+
+        // AirDash horizontal streamlined lean
+        let air_dash = &poses[7];
+        assert!(air_dash.torso_tilt_rad > 0.85);
+        assert!(air_dash.dash_afterimage_alpha > 0.3);
+
+        // BassSlam compresses down into ground contact
+        let bass_slam = AoiRigState::sample_animation_frame(AoiAnimState::BassSlam, 18, 20);
+        assert!(bass_slam.pelvis.y > -30.0);
+        assert!(bass_slam.right_arm.end.y.abs() < 2.0);
+
+        // LadderClimb strictly alternates left/right hands vertically over time
+        let mut saw_left_higher = false;
+        let mut saw_right_higher = false;
+        for f in 0..16 {
+            let p = AoiRigState::sample_animation_frame(AoiAnimState::LadderClimb, f, 16);
+            if p.left_arm.end.y < p.right_arm.end.y - 6.0 {
+                saw_left_higher = true;
+            }
+            if p.right_arm.end.y < p.left_arm.end.y - 6.0 {
+                saw_right_higher = true;
+            }
+        }
+        assert!(saw_left_higher && saw_right_higher, "LadderClimb must alternate hands over cycle");
+
+        // All 10 new states are pairwise distinct
+        for i in 0..poses.len() {
+            for j in (i + 1)..poses.len() {
+                let a = &poses[i];
+                let b = &poses[j];
+                let diff = (a.pelvis - b.pelvis).length()
+                    + (a.torso_top - b.torso_top).length()
+                    + (a.left_arm.end - b.left_arm.end).length()
+                    + (a.right_arm.end - b.right_arm.end).length()
+                    + (a.left_leg.end - b.left_leg.end).length()
+                    + (a.right_leg.end - b.right_leg.end).length()
+                    + (a.torso_tilt_rad - b.torso_tilt_rad).abs() * 20.0;
+                assert!(
+                    diff > 10.0,
+                    "States {:?} and {:?} are too similar (diff={diff:.2})",
+                    a.anim_state,
+                    b.anim_state
+                );
+            }
+        }
+    }
 }

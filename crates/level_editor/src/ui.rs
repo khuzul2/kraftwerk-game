@@ -8,14 +8,16 @@ use egui::{
     Vec2 as EguiVec2, Window,
 };
 use game_data::{
-    AoiPaletteId, BiomeKind, DrumInstrument, EnemyKind, EnemySpawnSpec, ObstacleKind,
-    OwnedDialogueBeat, RailSurgeConfig, SupplyDropKind, WaveDefinition, WaveformKind,
+    AoiPaletteId, BeatPlatformKind, BeatSubdiv, BiomeKind, DrumInstrument, EnemyBehaviorSpec,
+    EnemyKind, EnemySpawnSpec, ObstacleKind, OwnedDialogueBeat, PadZoneKind, ParallaxTheme,
+    PlatformKind, RailSurgeConfig, SpectrumBandTarget, StagePerspective, SupplyDropKind,
+    WaveDefinition, WaveformKind, WorldRect,
 };
 use glam::Vec2;
 
 use crate::state::{
-    enemy_visual_meta, EditorState, EditorTool, EditorViewMode, InspectorTab, Selection,
-    ALL_DARK_SCALES, COMBAT_ENEMY_KINDS, EDITOR_PIXELS_PER_UNIT,
+    enemy_visual_meta, EditorState, EditorTool, EditorViewMode, InspectorTab, ResizeHandle,
+    Selection, ALL_DARK_SCALES, COMBAT_ENEMY_KINDS, EDITOR_PIXELS_PER_UNIT,
 };
 
 pub const BG_INK: Color32 = Color32::from_rgb(11, 13, 20); // #0B0D14
@@ -100,11 +102,11 @@ fn handle_shortcuts(ctx: &Context, state: &mut EditorState) {
             if i.key_pressed(Key::G) {
                 state.snap_grid = !state.snap_grid;
             }
+            if i.key_pressed(Key::F) {
+                state.fit_camera_to_level();
+            }
             if i.key_pressed(Key::Tab) {
-                state.view_mode = match state.view_mode {
-                    EditorViewMode::Isometric2To1 => EditorViewMode::TopDownGrid,
-                    EditorViewMode::TopDownGrid => EditorViewMode::Isometric2To1,
-                };
+                state.view_mode = state.view_mode.toggled_for_perspective(state.level.perspective);
             }
         }
     });
@@ -178,33 +180,91 @@ fn draw_top_toolbar(ui: &mut Ui, state: &mut EditorState) {
                 }
 
                 ui.separator();
-                let iso_active = state.view_mode == EditorViewMode::Isometric2To1;
-                if ui
-                    .selectable_label(iso_active, "2:1 ISO")
-                    .on_hover_text("Live 2:1 Isometric Berlin vector preview [Tab]")
-                    .clicked()
-                {
-                    state.view_mode = EditorViewMode::Isometric2To1;
-                }
-                if ui
-                    .selectable_label(!iso_active, "TOP-DOWN")
-                    .on_hover_text("Crisp top-down CAD grid view [Tab]")
-                    .clicked()
-                {
-                    state.view_mode = EditorViewMode::TopDownGrid;
+                if state.level.perspective == StagePerspective::SideScroll25D {
+                    let ss_active = state.view_mode == EditorViewMode::SideScroll25D;
+                    if ui
+                        .selectable_label(ss_active, "2.5D")
+                        .on_hover_text("Live 2.5D Side-Scrolling vector preview [Tab]")
+                        .clicked()
+                    {
+                        state.view_mode = EditorViewMode::SideScroll25D;
+                    }
+                    if ui
+                        .selectable_label(!ss_active, "CAD")
+                        .on_hover_text("Crisp 2D Ortho CAD schematic (+Y up) [Tab]")
+                        .clicked()
+                    {
+                        state.view_mode = EditorViewMode::OrthoSchematic;
+                    }
+                } else {
+                    let iso_active = state.view_mode == EditorViewMode::Isometric2To1;
+                    if ui
+                        .selectable_label(iso_active, "ISO")
+                        .on_hover_text("Live 2:1 Isometric Berlin vector preview [Tab]")
+                        .clicked()
+                    {
+                        state.view_mode = EditorViewMode::Isometric2To1;
+                    }
+                    if ui
+                        .selectable_label(!iso_active, "TOP")
+                        .on_hover_text("Crisp top-down CAD grid view [Tab]")
+                        .clicked()
+                    {
+                        state.view_mode = EditorViewMode::TopDownGrid;
+                    }
                 }
 
                 ui.separator();
+                if ui
+                    .button("FIT")
+                    .on_hover_text("Auto-fit camera to whole stage [F]")
+                    .clicked()
+                {
+                    state.fit_camera_to_level();
+                }
                 ui.checkbox(&mut state.snap_grid, "Snap")
                     .on_hover_text("Toggle 0.5m grid snap [G]");
-                ui.checkbox(&mut state.show_colliders, "Colliders")
-                    .on_hover_text("Show collision radius overlays");
-                ui.checkbox(&mut state.show_ranges, "Ranges")
-                    .on_hover_text("Show pylon EMP & tether range rings");
+                ui.checkbox(&mut state.show_colliders, "Col")
+                    .on_hover_text("Show collision overlays");
+                ui.checkbox(&mut state.show_ranges, "Rng")
+                    .on_hover_text("Show range rings & patrol/trigger bounds");
+
+                // Live In-Editor Musical Scrubbing Bar (Channels 1..4 + Beat Step B1..B4)
+                ui.separator();
+                for (ch, lbl) in [(0usize, "1:LD"), (1, "2:BS"), (2, "3:PD"), (3, "4:BT")] {
+                    let on = ((state.editor_channel_mask >> ch) & 1) != 0;
+                    if ui
+                        .selectable_label(
+                            on,
+                            RichText::new(lbl)
+                                .size(10.5)
+                                .color(if on { NEON_CYAN } else { TEXT_MUTED }),
+                        )
+                        .on_hover_text("Scrub Channel Active/Mute state in live preview")
+                        .clicked()
+                    {
+                        state.editor_channel_mask ^= 1 << ch;
+                    }
+                }
+                for step in 0..4u8 {
+                    let sel = state.editor_beat_step == step;
+                    if ui
+                        .selectable_label(
+                            sel,
+                            RichText::new(format!("B{}", step + 1))
+                                .size(10.5)
+                                .color(if sel { SODIUM_AMBER } else { TEXT_MUTED }),
+                        )
+                        .on_hover_text("Scrub 4-beat step (preview KickPistons & Clank alternation)")
+                        .clicked()
+                    {
+                        state.editor_beat_step = step;
+                    }
+                }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let play_btn = Button::new(
-                        RichText::new("[>] PLAYTEST MAP")
+                        RichText::new("[>] PLAYTEST")
                             .color(BG_INK)
                             .strong()
                             .size(12.0),
@@ -399,6 +459,121 @@ fn draw_left_panel(ui: &mut Ui, state: &mut EditorState) {
                 });
 
                 ui.add_space(5.0);
+                // 3b. 2.5D Side-Scroll Geometry & Musical Mechanics Tools
+                section_header(ui, "2.5D GEOMETRY");
+                ui.horizontal(|ui| {
+                    let active = matches!(state.tool, EditorTool::DrawPlatform(_));
+                    if ui
+                        .selectable_label(
+                            active,
+                            RichText::new("Plat").color(if active { NEON_CYAN } else { TEXT_LIGHT }),
+                        )
+                        .on_hover_text("Click & drag to draw a 2.5D platform")
+                        .clicked()
+                    {
+                        state.tool = EditorTool::DrawPlatform(state.selected_platform_kind);
+                    }
+                    ComboBox::from_id_salt("tool_plat_kind")
+                        .width(136.0)
+                        .selected_text(platform_kind_label(state.selected_platform_kind))
+                        .show_ui(ui, |ui| {
+                            for kind in [
+                                PlatformKind::SolidBlock,
+                                PlatformKind::OneWayLedge,
+                                PlatformKind::MovingRail,
+                                PlatformKind::BrittleGrate,
+                            ] {
+                                if ui
+                                    .selectable_value(
+                                        &mut state.selected_platform_kind,
+                                        kind,
+                                        platform_kind_label(kind),
+                                    )
+                                    .clicked()
+                                {
+                                    state.tool = EditorTool::DrawPlatform(kind);
+                                }
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    let active = matches!(state.tool, EditorTool::DrawBeatPlatform(_));
+                    if ui
+                        .selectable_label(
+                            active,
+                            RichText::new("Beat").color(if active { SODIUM_AMBER } else { TEXT_LIGHT }),
+                        )
+                        .on_hover_text("Click & drag to draw a Beat-synced platform")
+                        .clicked()
+                    {
+                        state.tool =
+                            EditorTool::DrawBeatPlatform(state.selected_beat_platform_kind);
+                    }
+                    ComboBox::from_id_salt("tool_beat_plat_kind")
+                        .width(136.0)
+                        .selected_text(beat_plat_kind_label(state.selected_beat_platform_kind))
+                        .show_ui(ui, |ui| {
+                            for kind in [
+                                BeatPlatformKind::KickPiston,
+                                BeatPlatformKind::Phasing,
+                                BeatPlatformKind::ClankAlternatingA,
+                                BeatPlatformKind::ClankAlternatingB,
+                            ] {
+                                if ui
+                                    .selectable_value(
+                                        &mut state.selected_beat_platform_kind,
+                                        kind,
+                                        beat_plat_kind_label(kind),
+                                    )
+                                    .clicked()
+                                {
+                                    state.tool = EditorTool::DrawBeatPlatform(kind);
+                                }
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    let active = matches!(state.tool, EditorTool::DrawPadZone(_));
+                    if ui
+                        .selectable_label(
+                            active,
+                            RichText::new("PadZ").color(if active { NEON_CYAN } else { TEXT_LIGHT }),
+                        )
+                        .on_hover_text("Click & drag to draw a Channel 3 Pad traversal zone")
+                        .clicked()
+                    {
+                        state.tool = EditorTool::DrawPadZone(state.selected_pad_zone_kind);
+                    }
+                    ComboBox::from_id_salt("tool_pad_zone_kind")
+                        .width(136.0)
+                        .selected_text(pad_zone_kind_label(state.selected_pad_zone_kind))
+                        .show_ui(ui, |ui| {
+                            for kind in [
+                                PadZoneKind::HarmonicBridge,
+                                PadZoneKind::ThermalUpdraft,
+                                PadZoneKind::SkyStep,
+                                PadZoneKind::LowGravityAura,
+                            ] {
+                                if ui
+                                    .selectable_value(
+                                        &mut state.selected_pad_zone_kind,
+                                        kind,
+                                        pad_zone_kind_label(kind),
+                                    )
+                                    .clicked()
+                                {
+                                    state.tool = EditorTool::DrawPadZone(kind);
+                                }
+                            }
+                        });
+                });
+                ui.horizontal_wrapped(|ui| {
+                    tool_btn(ui, state, EditorTool::DrawLadder, "Ladder", "Drag vertically to place a climbable ladder");
+                    tool_btn(ui, state, EditorTool::DrawSpectrumGate, "SpecGate", "Drag box to place a 3-band Spectrum Gate");
+                    tool_btn(ui, state, EditorTool::DrawVistaZone, "Vista", "Drag box to place a camera Vista Zoom zone");
+                });
+
+                ui.add_space(5.0);
                 // 4. Enemy Brush List (10 Combat/Boss + Soundcheck Dummy) — Compact 2-Column Chip Grid
                 section_header(ui, "ENEMY BRUSHES");
                 let all_kinds: Vec<EnemyKind> = COMBAT_ENEMY_KINDS
@@ -482,8 +657,10 @@ fn draw_left_panel(ui: &mut Ui, state: &mut EditorState) {
 
 fn draw_center_viewport(ui: &mut Ui, state: &mut EditorState) -> Rect {
     let panel_frame = match state.view_mode {
-        EditorViewMode::Isometric2To1 => Frame::NONE,
-        EditorViewMode::TopDownGrid => Frame::new().fill(BG_CANVAS_TOPDOWN),
+        EditorViewMode::Isometric2To1 | EditorViewMode::SideScroll25D => Frame::NONE,
+        EditorViewMode::TopDownGrid | EditorViewMode::OrthoSchematic => {
+            Frame::new().fill(BG_CANVAS_TOPDOWN)
+        }
     };
 
     let mut canvas_rect = Rect::NOTHING;
@@ -499,7 +676,7 @@ fn draw_center_viewport(ui: &mut Ui, state: &mut EditorState) -> Rect {
                 let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
                 if scroll_y.abs() > 0.1 {
                     let factor = (1.0 + scroll_y * 0.0018).clamp(0.75, 1.35);
-                    state.zoom = (state.zoom * factor).clamp(0.35, 3.0);
+                    state.zoom = (state.zoom * factor).clamp(0.18, 3.0);
                 }
             }
 
@@ -514,36 +691,351 @@ fn draw_center_viewport(ui: &mut Ui, state: &mut EditorState) -> Rect {
             if primary_pressed && resp.hovered() {
                 if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                     let world_pos = state.canvas_to_world(pos, rect);
-                    state.apply_click_place(world_pos);
+                    if state.tool == EditorTool::Select {
+                        if let Some(handle) = state.hit_test_resize_handle(pos, rect) {
+                            state.active_resize_handle = Some(handle);
+                            state.dragging = true;
+                            state.drag_undo_pushed = false;
+                        } else {
+                            state.apply_click_place(world_pos);
+                        }
+                    } else {
+                        state.apply_click_place(world_pos);
+                    }
                 }
             } else if resp.dragged_by(egui::PointerButton::Primary) {
-                if state.tool == EditorTool::Select && state.dragging {
-                    if let Some(pos) = resp.interact_pointer_pos() {
-                        let world_pos = state.canvas_to_world(pos, rect);
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    let world_pos = state.canvas_to_world(pos, rect);
+                    if state.tool.is_box_draw() && state.drag_box_start.is_some() {
+                        state.update_drag_box(world_pos);
+                    } else if state.tool == EditorTool::Select && state.dragging {
                         state.drag_selected_to(world_pos);
                     }
                 }
-            } else if resp.drag_stopped_by(egui::PointerButton::Primary)
+            }
+
+            if resp.drag_stopped_by(egui::PointerButton::Primary)
                 || ui.input(|i| i.pointer.primary_released())
             {
+                if state.drag_box_start.is_some() {
+                    state.finish_drag_box();
+                }
                 state.dragging = false;
                 state.drag_undo_pushed = false;
+                state.active_resize_handle = None;
+                state.drag_last_world = None;
             }
 
             if resp.clicked_by(egui::PointerButton::Secondary) {
                 state.tool = EditorTool::Select;
+                state.drag_box_start = None;
+                state.drag_box_current = None;
+                state.dragging = false;
+                state.drag_undo_pushed = false;
+                state.active_resize_handle = None;
+                state.drag_last_world = None;
             }
 
             let painter = ui.painter_at(rect);
 
-            if state.view_mode == EditorViewMode::TopDownGrid {
-                draw_topdown_arena(&painter, state, rect);
+            match state.view_mode {
+                EditorViewMode::TopDownGrid => draw_topdown_arena(&painter, state, rect),
+                EditorViewMode::OrthoSchematic => draw_ortho_schematic_arena(&painter, state, rect),
+                EditorViewMode::Isometric2To1 | EditorViewMode::SideScroll25D => {}
             }
 
             draw_shared_overlays(&painter, state, rect, resp.hover_pos());
         });
 
     canvas_rect
+}
+
+fn draw_ortho_schematic_arena(painter: &egui::Painter, state: &EditorState, rect: Rect) {
+    let min_w = state.canvas_to_world(Pos2::new(rect.left(), rect.bottom()), rect);
+    let max_w = state.canvas_to_world(Pos2::new(rect.right(), rect.top()), rect);
+    let gx_min = min_w.x.floor() as i32 - 1;
+    let gx_max = max_w.x.ceil() as i32 + 1;
+    let gy_min = min_w.y.floor() as i32 - 1;
+    let gy_max = max_w.y.ceil() as i32 + 1;
+
+    for gx in gx_min..=gx_max {
+        let a = state.world_to_canvas(Vec2::new(gx as f32, gy_min as f32), rect);
+        let b = state.world_to_canvas(Vec2::new(gx as f32, gy_max as f32), rect);
+        let col = if gx == 0 {
+            Color32::from_rgba_unmultiplied(0, 245, 212, 60)
+        } else if gx % 5 == 0 {
+            Color32::from_rgb(30, 38, 60)
+        } else {
+            Color32::from_rgb(19, 24, 38)
+        };
+        painter.line_segment([a, b], Stroke::new(1.0, col));
+    }
+    for gy in gy_min..=gy_max {
+        let a = state.world_to_canvas(Vec2::new(gx_min as f32, gy as f32), rect);
+        let b = state.world_to_canvas(Vec2::new(gx_max as f32, gy as f32), rect);
+        let col = if gy == 0 {
+            Color32::from_rgba_unmultiplied(0, 245, 212, 60)
+        } else if gy % 5 == 0 {
+            Color32::from_rgb(30, 38, 60)
+        } else {
+            Color32::from_rgb(19, 24, 38)
+        };
+        painter.line_segment([a, b], Stroke::new(1.0, col));
+    }
+
+    // Camera Bounds CAD frame
+    if let Some(cb) = state.level.camera_bounds {
+        let r = world_rect_to_canvas(state, &cb, rect);
+        painter.rect(
+            r,
+            CornerRadius::ZERO,
+            Color32::TRANSPARENT,
+            Stroke::new(1.5, Color32::from_rgba_unmultiplied(146, 108, 255, 160)),
+            StrokeKind::Inside,
+        );
+        let cam_lbl_x = (r.left() + 6.0).max(rect.left() + 6.0);
+        let cam_lbl_y = (r.top() + 6.0).max(rect.top() + 6.0);
+        draw_canvas_tag_pill(
+            painter,
+            Pos2::new(cam_lbl_x, cam_lbl_y),
+            Align2::LEFT_TOP,
+            &format!(
+                "CAM [{:.0},{:.0}]..[{:.0},{:.0}]",
+                cb.min[0], cb.min[1], cb.max[0], cb.max[1]
+            ),
+            FontId::monospace(8.5),
+            Color32::from_rgb(146, 108, 255),
+            Color32::from_rgba_unmultiplied(146, 108, 255, 130),
+            215,
+        );
+    }
+
+    // Vista Zones
+    for (idx, vz) in state.level.vista_zones.iter().enumerate() {
+        let r = world_rect_to_canvas(state, &vz.trigger_rect, rect);
+        painter.rect(
+            r,
+            CornerRadius::same(2),
+            Color32::from_rgba_unmultiplied(146, 108, 255, 22),
+            Stroke::new(1.2, Color32::from_rgba_unmultiplied(146, 108, 255, 160)),
+            StrokeKind::Inside,
+        );
+        draw_canvas_tag_pill(
+            painter,
+            Pos2::new(r.left() + 4.0, r.top() + 4.0),
+            Align2::LEFT_TOP,
+            &format!("VISTA #{idx}"),
+            FontId::monospace(8.0),
+            Color32::from_rgb(176, 146, 255),
+            Color32::from_rgba_unmultiplied(146, 108, 255, 130),
+            215,
+        );
+    }
+
+    // Pad Zones
+    for pz in &state.level.pad_zones {
+        let r = world_rect_to_canvas(state, &pz.rect, rect);
+        let pad_on = (state.editor_channel_mask & 0b0100) != 0;
+        let alpha = if pad_on { 65 } else { 24 };
+        let col = match pz.kind {
+            PadZoneKind::HarmonicBridge | PadZoneKind::SkyStep => NEON_CYAN,
+            PadZoneKind::ThermalUpdraft => Color32::from_rgb(102, 217, 255),
+            PadZoneKind::LowGravityAura => Color32::from_rgb(146, 108, 255),
+        };
+        painter.rect(
+            r,
+            CornerRadius::same(2),
+            Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), alpha),
+            Stroke::new(1.5, col),
+            StrokeKind::Inside,
+        );
+        draw_canvas_tag_pill(
+            painter,
+            r.center(),
+            Align2::CENTER_CENTER,
+            pad_zone_short_label(pz.kind),
+            FontId::monospace(8.0),
+            col,
+            Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 120),
+            215,
+        );
+    }
+
+    // Platforms
+    for plat in &state.level.platforms {
+        let r = world_rect_to_canvas(state, &plat.rect, rect);
+        let (fill, stroke) = match plat.kind {
+            PlatformKind::SolidBlock => (
+                Color32::from_rgb(38, 46, 68),
+                Color32::from_rgb(138, 150, 174),
+            ),
+            PlatformKind::OneWayLedge => (
+                Color32::from_rgba_unmultiplied(0, 245, 212, 42),
+                NEON_CYAN,
+            ),
+            PlatformKind::MovingRail => (
+                Color32::from_rgba_unmultiplied(61, 245, 156, 48),
+                BATTERY_GREEN,
+            ),
+            PlatformKind::BrittleGrate => (
+                Color32::from_rgba_unmultiplied(255, 158, 44, 52),
+                SODIUM_AMBER,
+            ),
+        };
+        painter.rect(r, CornerRadius::ZERO, fill, Stroke::new(1.6, stroke), StrokeKind::Inside);
+        if plat.kind == PlatformKind::MovingRail {
+            let a = state.world_to_canvas(
+                Vec2::new(plat.rect.center()[0], plat.rect.center()[1]),
+                rect,
+            );
+            let b = state.world_to_canvas(
+                Vec2::new(
+                    plat.rect.center()[0] + plat.end_offset[0],
+                    plat.rect.center()[1] + plat.end_offset[1],
+                ),
+                rect,
+            );
+            painter.line_segment([a, b], Stroke::new(1.6, BATTERY_GREEN));
+            painter.circle_filled(b, 3.5, BATTERY_GREEN);
+        }
+        draw_canvas_tag_pill(
+            painter,
+            Pos2::new(r.center().x, r.top() + 3.0),
+            Align2::CENTER_TOP,
+            platform_short_label(plat.kind),
+            FontId::monospace(8.0),
+            stroke,
+            Color32::from_rgba_unmultiplied(stroke.r(), stroke.g(), stroke.b(), 110),
+            215,
+        );
+    }
+
+    // Beat Platforms (responding live to Musical Scrubbing Bar!)
+    let vis = state.build_sidescroll_visual_state();
+    let beat_muted = (state.editor_channel_mask & 0b1000) == 0;
+    for (idx, bp) in state.level.beat_platforms.iter().enumerate() {
+        let active = vis.beat_platform_active.get(idx).copied().unwrap_or(true);
+        let lift = vis.beat_platform_lifts.get(idx).copied().unwrap_or(0.0);
+        let lifted_rect = WorldRect::new(
+            [bp.rect.min[0], bp.rect.min[1] + lift],
+            [bp.rect.max[0], bp.rect.max[1] + lift],
+        );
+        let r = world_rect_to_canvas(state, &lifted_rect, rect);
+        let col = if beat_muted {
+            SODIUM_AMBER
+        } else if active {
+            ACID_MAGENTA
+        } else {
+            TEXT_MUTED
+        };
+        painter.rect(
+            r,
+            CornerRadius::same(2),
+            Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), if active { 65 } else { 18 }),
+            Stroke::new(1.8, col),
+            StrokeKind::Inside,
+        );
+        let bp_lbl = if beat_muted {
+            "[LOCKED]".to_string()
+        } else {
+            format!("{} {}", beat_plat_short_label(bp.kind), if active { "ON" } else { "OFF" })
+        };
+        draw_canvas_tag_pill(
+            painter,
+            Pos2::new(r.center().x, r.top() - 4.0),
+            Align2::CENTER_BOTTOM,
+            &bp_lbl,
+            FontId::monospace(8.0),
+            col,
+            Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 120),
+            215,
+        );
+    }
+
+    // Ladders
+    for lad in &state.level.ladders {
+        let hw = (lad.width * 0.5).max(0.35);
+        let l0 = state.world_to_canvas(Vec2::new(lad.x - hw, lad.y_min), rect);
+        let l1 = state.world_to_canvas(Vec2::new(lad.x - hw, lad.y_max), rect);
+        let r0 = state.world_to_canvas(Vec2::new(lad.x + hw, lad.y_min), rect);
+        let r1 = state.world_to_canvas(Vec2::new(lad.x + hw, lad.y_max), rect);
+        painter.line_segment([l0, l1], Stroke::new(2.0, NEON_CYAN));
+        painter.line_segment([r0, r1], Stroke::new(2.0, NEON_CYAN));
+        let mut y = lad.y_min + 0.35;
+        while y < lad.y_max {
+            let a = state.world_to_canvas(Vec2::new(lad.x - hw, y), rect);
+            let b = state.world_to_canvas(Vec2::new(lad.x + hw, y), rect);
+            painter.line_segment([a, b], Stroke::new(1.2, TEXT_LIGHT));
+            y += 0.45;
+        }
+    }
+
+    // Spectrum Gates
+    for (idx, sg) in state.level.spectrum_gates.iter().enumerate() {
+        let r = world_rect_to_canvas(state, &sg.rect, rect);
+        let is_open = vis.gate_open.get(idx).copied().unwrap_or(false);
+        let col = if is_open { BATTERY_GREEN } else { ACID_MAGENTA };
+        painter.rect(
+            r,
+            CornerRadius::ZERO,
+            Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), if is_open { 24 } else { 65 }),
+            Stroke::new(2.0, col),
+            StrokeKind::Inside,
+        );
+        let tag = if sg.label.is_empty() { "GATE" } else { &sg.label };
+        draw_canvas_tag_pill(
+            painter,
+            Pos2::new(r.center().x, r.top() - 6.0),
+            Align2::CENTER_BOTTOM,
+            &format!("{tag} ({})", if is_open { "OPEN" } else { "SEALED" }),
+            FontId::monospace(8.0),
+            col,
+            Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 120),
+            215,
+        );
+    }
+
+    // Pylons, Crates, Pickups & Enemies
+    let scale = EDITOR_PIXELS_PER_UNIT * state.zoom;
+    for pylon in &state.level.pylons {
+        let c = state.world_to_canvas(Vec2::new(pylon.pos[0], pylon.pos[1]), rect);
+        painter.circle(
+            c,
+            (0.55 * scale).max(7.0),
+            Color32::from_rgba_unmultiplied(0, 245, 212, 70),
+            Stroke::new(1.8, NEON_CYAN),
+        );
+        painter.text(c, Align2::CENTER_CENTER, "P", FontId::monospace(9.5), NEON_CYAN);
+    }
+    for cr in &state.level.crates {
+        let c = state.world_to_canvas(Vec2::new(cr.pos[0], cr.pos[1]), rect);
+        let half = (0.45 * scale).max(6.0);
+        painter.rect(
+            Rect::from_center_size(c, EguiVec2::splat(half * 2.0)),
+            CornerRadius::same(2),
+            Color32::from_rgba_unmultiplied(255, 158, 44, 65),
+            Stroke::new(1.5, SODIUM_AMBER),
+            StrokeKind::Inside,
+        );
+    }
+    for (w_idx, wave) in state.level.waves.iter().enumerate() {
+        if state.active_wave.is_some_and(|f| f != w_idx) {
+            continue;
+        }
+        for spec in &wave.enemies {
+            let c = state.world_to_canvas(Vec2::new(spec.pos[0], spec.pos[1]), rect);
+            let base = state.enemies.get(spec.kind);
+            let r_px = (base.radius * scale).max(7.0);
+            let (_, rgb) = enemy_visual_meta(spec.kind);
+            let col = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+            painter.circle(
+                c,
+                r_px,
+                Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], 70),
+                Stroke::new(2.0, col),
+            );
+        }
+    }
 }
 
 fn draw_topdown_arena(painter: &egui::Painter, state: &EditorState, rect: Rect) {
@@ -908,8 +1400,81 @@ fn draw_shared_overlays(
         }
     }
 
-    // 6. Active Selection Ring + Hover Highlight / Placement Ghost
-    if let Some((sel_world, sel_r)) = selection_world_pos_and_radius(state, state.selection) {
+    // 2b. Wave Trigger Bounds & Enemy Patrol Spans (2.5D)
+    if state.show_ranges {
+        for (w_idx, wave) in state.level.waves.iter().enumerate() {
+            if state.active_wave.is_some_and(|f| f != w_idx) {
+                continue;
+            }
+            if let Some(tb) = wave.trigger_bounds {
+                let r = world_rect_to_canvas(state, &tb, rect);
+                painter.rect(
+                    r,
+                    CornerRadius::ZERO,
+                    Color32::from_rgba_unmultiplied(255, 158, 44, 14),
+                    Stroke::new(1.3, SODIUM_AMBER),
+                    StrokeKind::Inside,
+                );
+                painter.text(
+                    Pos2::new(r.left() + 5.0, r.top() + 4.0),
+                    Align2::LEFT_TOP,
+                    format!("WAVE {} TRIGGER", w_idx + 1),
+                    FontId::monospace(8.5),
+                    SODIUM_AMBER,
+                );
+            }
+            for spec in &wave.enemies {
+                if let EnemyBehaviorSpec::Patrol { min_x, max_x } = spec.behavior {
+                    let a = state.world_to_canvas(Vec2::new(min_x, spec.pos[1] + 0.15), rect);
+                    let b = state.world_to_canvas(Vec2::new(max_x, spec.pos[1] + 0.15), rect);
+                    painter.line_segment([a, b], Stroke::new(1.8, SODIUM_AMBER));
+                    painter.circle_filled(a, 3.0, SODIUM_AMBER);
+                    painter.circle_filled(b, 3.0, SODIUM_AMBER);
+                }
+            }
+        }
+    }
+
+    // 6. Active Selection Ring / 8-Handle Resize Gizmos + Hover Highlight / Drag-Box Ghost
+    if let Some(sel_rect) = state.selection_world_rect(state.selection) {
+        let sr = world_rect_to_canvas(state, &sel_rect, rect);
+        painter.rect(
+            sr,
+            CornerRadius::ZERO,
+            Color32::from_rgba_unmultiplied(0, 245, 212, 24),
+            Stroke::new(2.2, NEON_CYAN),
+            StrokeKind::Outside,
+        );
+        if state.tool == EditorTool::Select {
+            for handle in ResizeHandle::ALL {
+                let hp = state.world_to_canvas(handle.world_pos(&sel_rect), rect);
+                let hr = Rect::from_center_size(hp, EguiVec2::splat(8.0));
+                painter.rect(
+                    hr,
+                    CornerRadius::same(1),
+                    NEON_CYAN,
+                    Stroke::new(1.2, BG_INK),
+                    StrokeKind::Outside,
+                );
+            }
+        }
+    } else if let Selection::Ladder(i) = state.selection {
+        if let Some(lad) = state.level.ladders.get(i) {
+            let hw = (lad.width * 0.5).max(0.4);
+            let lr = world_rect_to_canvas(
+                state,
+                &WorldRect::new([lad.x - hw, lad.y_min], [lad.x + hw, lad.y_max]),
+                rect,
+            );
+            painter.rect(
+                lr,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(0, 245, 212, 28),
+                Stroke::new(2.2, NEON_CYAN),
+                StrokeKind::Outside,
+            );
+        }
+    } else if let Some((sel_world, sel_r)) = selection_world_pos_and_radius(state, state.selection) {
         draw_world_circle_overlay(
             painter,
             state,
@@ -922,18 +1487,65 @@ fn draw_shared_overlays(
         painter.circle_stroke(sc, 18.0, Stroke::new(1.5, ACID_MAGENTA));
     }
 
-    if let Some(hp) = hover_pos.filter(|p| rect.contains(*p)) {
+    // Rubber-band box/ladder preview while dragging a creation tool
+    if let (Some(start), Some(curr)) = (state.drag_box_start, state.drag_box_current) {
+        if state.tool == EditorTool::DrawLadder {
+            let y0 = start.y.min(curr.y);
+            let y1 = start.y.max(curr.y).max(y0 + 0.5);
+            let lr = world_rect_to_canvas(
+                state,
+                &WorldRect::new([start.x - 0.45, y0], [start.x + 0.45, y1]),
+                rect,
+            );
+            painter.rect(
+                lr,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(0, 245, 212, 42),
+                Stroke::new(2.0, NEON_CYAN),
+                StrokeKind::Inside,
+            );
+        } else {
+            let wr = WorldRect::new(
+                [start.x.min(curr.x), start.y.min(curr.y)],
+                [start.x.max(curr.x), start.y.max(curr.y)],
+            );
+            let sr = world_rect_to_canvas(state, &wr, rect);
+            painter.rect(
+                sr,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(0, 245, 212, 36),
+                Stroke::new(2.0, NEON_CYAN),
+                StrokeKind::Inside,
+            );
+            painter.text(
+                Pos2::new(sr.center().x, sr.top() - 6.0),
+                Align2::CENTER_BOTTOM,
+                format!("{:.1}m x {:.1}m", wr.width(), wr.height()),
+                FontId::monospace(9.5),
+                NEON_CYAN,
+            );
+        }
+    } else if let Some(hp) = hover_pos.filter(|p| rect.contains(*p)) {
         let world_hover = state.canvas_to_world(hp, rect);
         match state.tool {
             EditorTool::Select | EditorTool::Delete => {
                 let hit = state.hit_test(world_hover);
                 if hit != Selection::None && hit != state.selection {
-                    if let Some((hw, hr)) = selection_world_pos_and_radius(state, hit) {
-                        let ring_col = if state.tool == EditorTool::Delete {
-                            SODIUM_AMBER
-                        } else {
-                            Color32::WHITE
-                        };
+                    let ring_col = if state.tool == EditorTool::Delete {
+                        SODIUM_AMBER
+                    } else {
+                        Color32::WHITE
+                    };
+                    if let Some(hr) = state.selection_world_rect(hit) {
+                        let sr = world_rect_to_canvas(state, &hr, rect);
+                        painter.rect(
+                            sr,
+                            CornerRadius::ZERO,
+                            Color32::TRANSPARENT,
+                            Stroke::new(2.0, ring_col),
+                            StrokeKind::Outside,
+                        );
+                    } else if let Some((hw, hr)) = selection_world_pos_and_radius(state, hit) {
                         draw_world_circle_overlay(
                             painter,
                             state,
@@ -944,6 +1556,18 @@ fn draw_shared_overlays(
                         );
                     }
                 }
+            }
+            tool if tool.is_box_draw() => {
+                let snapped = state.snap_and_clamp(world_hover);
+                let gc = state.world_to_canvas(snapped, rect);
+                painter.line_segment(
+                    [Pos2::new(gc.x - 10.0, gc.y), Pos2::new(gc.x + 10.0, gc.y)],
+                    Stroke::new(1.5, NEON_CYAN),
+                );
+                painter.line_segment(
+                    [Pos2::new(gc.x, gc.y - 10.0), Pos2::new(gc.x, gc.y + 10.0)],
+                    Stroke::new(1.5, NEON_CYAN),
+                );
             }
             tool => {
                 let snapped = state.snap_and_clamp(world_hover);
@@ -969,7 +1593,7 @@ fn draw_shared_overlays(
                     EditorTool::PlacePylon => (0.6, NEON_CYAN, None),
                     EditorTool::PlaceCrate(_) => (0.58, SODIUM_AMBER, None),
                     EditorTool::PlacePickup => (0.5, BATTERY_GREEN, None),
-                    EditorTool::Select | EditorTool::Delete => unreachable!(),
+                    _ => unreachable!(),
                 };
                 draw_world_circle_overlay(
                     painter,
@@ -1053,7 +1677,7 @@ fn draw_shared_overlays(
         TEXT_LIGHT,
     );
 
-    // Bottom-right status pill: <filename>* · [<biome>] (+ optional status_toast)
+    // Bottom-right status pill: <filename>* · [<parallax_theme or biome>] (+ optional status_toast)
     let file_name = state
         .current_file
         .file_name()
@@ -1061,11 +1685,15 @@ fn draw_shared_overlays(
         .unwrap_or("unsaved")
         .trim_end_matches(".level.ron");
     let dirty_mark = if state.dirty { "*" } else { "" };
-    let biome_str = state.level.biome.name();
-    let status_str = if let Some((toast, _)) = &state.status_toast {
-        format!("{file_name}{dirty_mark} · [{biome_str}] | {toast}")
+    let biome_or_theme = if state.level.perspective == StagePerspective::SideScroll25D {
+        parallax_theme_label(state.level.parallax_theme)
     } else {
-        format!("{file_name}{dirty_mark} · [{biome_str}]")
+        state.level.biome.name()
+    };
+    let status_str = if let Some((toast, _)) = &state.status_toast {
+        format!("{file_name}{dirty_mark} · [{biome_or_theme}] | {toast}")
+    } else {
+        format!("{file_name}{dirty_mark} · [{biome_or_theme}]")
     };
     let status_col = if state.status_toast.is_some() {
         BATTERY_GREEN
@@ -1150,7 +1778,9 @@ fn draw_world_circle_overlay(
     stroke: Stroke,
 ) {
     match state.view_mode {
-        EditorViewMode::TopDownGrid => {
+        EditorViewMode::TopDownGrid
+        | EditorViewMode::SideScroll25D
+        | EditorViewMode::OrthoSchematic => {
             let c = state.world_to_canvas(center, rect);
             let r_px = radius * EDITOR_PIXELS_PER_UNIT * state.zoom;
             painter.circle_stroke(c, r_px, stroke);
@@ -1238,6 +1868,14 @@ fn draw_selected_inspector(ui: &mut Ui, state: &mut EditorState) {
             ui.label(format!("Voltage Pylons: {}", state.level.pylons.len()));
             ui.label(format!("Supply Crates: {}", state.level.crates.len()));
             ui.label(format!("Pickups: {}", state.level.pickups.len()));
+            if state.level.perspective == StagePerspective::SideScroll25D {
+                ui.add_space(4.0);
+                ui.label(format!("Platforms: {}", state.level.platforms.len()));
+                ui.label(format!("Ladders: {}", state.level.ladders.len()));
+                ui.label(format!("Beat Plats: {}", state.level.beat_platforms.len()));
+                ui.label(format!("Pad Zones: {}", state.level.pad_zones.len()));
+                ui.label(format!("Spec Gates: {}", state.level.spectrum_gates.len()));
+            }
         }
         Selection::Entry => {
             section_header(ui, "PLAYER ENTRY POINT");
@@ -1401,6 +2039,100 @@ fn draw_selected_inspector(ui: &mut Ui, state: &mut EditorState) {
                 }
             });
 
+            ui.add_space(4.0);
+            section_header(ui, "2.5D BEHAVIOR");
+            let beh_lbl = match edited.behavior {
+                EnemyBehaviorSpec::Stationary => "Stationary",
+                EnemyBehaviorSpec::Patrol { .. } => "Patrol",
+                EnemyBehaviorSpec::HoverSine { .. } => "HoverSine",
+                EnemyBehaviorSpec::GuardLedge => "GuardLedge",
+                EnemyBehaviorSpec::BossArena => "BossArena",
+            };
+            ui.horizontal(|ui| {
+                ui.label("Behavior:");
+                ComboBox::from_id_salt("sel_enemy_behavior")
+                    .selected_text(beh_lbl)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(matches!(edited.behavior, EnemyBehaviorSpec::Stationary), "Stationary")
+                            .clicked()
+                        {
+                            edited.behavior = EnemyBehaviorSpec::Stationary;
+                            changed = true;
+                        }
+                        if ui
+                            .selectable_label(matches!(edited.behavior, EnemyBehaviorSpec::Patrol { .. }), "Patrol")
+                            .clicked()
+                        {
+                            edited.behavior = EnemyBehaviorSpec::Patrol {
+                                min_x: edited.pos[0] - 3.0,
+                                max_x: edited.pos[0] + 3.0,
+                            };
+                            changed = true;
+                        }
+                        if ui
+                            .selectable_label(matches!(edited.behavior, EnemyBehaviorSpec::HoverSine { .. }), "HoverSine")
+                            .clicked()
+                        {
+                            edited.behavior = EnemyBehaviorSpec::HoverSine {
+                                amp_y: 0.8,
+                                freq_hz: 1.2,
+                            };
+                            changed = true;
+                        }
+                        if ui
+                            .selectable_label(matches!(edited.behavior, EnemyBehaviorSpec::GuardLedge), "GuardLedge")
+                            .clicked()
+                        {
+                            edited.behavior = EnemyBehaviorSpec::GuardLedge;
+                            changed = true;
+                        }
+                        if ui
+                            .selectable_label(matches!(edited.behavior, EnemyBehaviorSpec::BossArena), "BossArena")
+                            .clicked()
+                        {
+                            edited.behavior = EnemyBehaviorSpec::BossArena;
+                            changed = true;
+                        }
+                    });
+            });
+            match &mut edited.behavior {
+                EnemyBehaviorSpec::Patrol { min_x, max_x } => {
+                    ui.horizontal(|ui| {
+                        ui.label("Span X:");
+                        let r0 = ui.add(DragValue::new(min_x).speed(0.25).range(-80.0..=80.0));
+                        let r1 = ui.add(DragValue::new(max_x).speed(0.25).range(-80.0..=80.0));
+                        if *min_x > *max_x {
+                            *max_x = *min_x;
+                        }
+                        if r0.changed() {
+                            record_undo_source(&mut undo_src, &r0);
+                            changed = true;
+                        }
+                        if r1.changed() {
+                            record_undo_source(&mut undo_src, &r1);
+                            changed = true;
+                        }
+                    });
+                }
+                EnemyBehaviorSpec::HoverSine { amp_y, freq_hz } => {
+                    ui.horizontal(|ui| {
+                        ui.label("Amp Y / Hz:");
+                        let r0 = ui.add(DragValue::new(amp_y).speed(0.1).range(0.0..=6.0));
+                        let r1 = ui.add(DragValue::new(freq_hz).speed(0.1).range(0.1..=5.0));
+                        if r0.changed() {
+                            record_undo_source(&mut undo_src, &r0);
+                            changed = true;
+                        }
+                        if r1.changed() {
+                            record_undo_source(&mut undo_src, &r1);
+                            changed = true;
+                        }
+                    });
+                }
+                _ => {}
+            }
+
             if move_to_wave != wave {
                 state.push_undo();
                 state.undo_drag_token = None;
@@ -1414,6 +2146,7 @@ fn draw_selected_inspector(ui: &mut Ui, state: &mut EditorState) {
                 moved.damage_mult = edited.damage_mult;
                 moved.speed_mult = edited.speed_mult;
                 moved.custom_tag = edited.custom_tag;
+                moved.behavior = edited.behavior;
                 state.level.waves[move_to_wave].enemies.push(moved);
                 let new_idx = state.level.waves[move_to_wave].enemies.len() - 1;
                 state.selection = Selection::Enemy {
@@ -1645,6 +2378,393 @@ fn draw_selected_inspector(ui: &mut Ui, state: &mut EditorState) {
                 state.selection = Selection::None;
             }
         }
+        Selection::Platform(i) => {
+            if let Some(plat) = state.level.platforms.get(i).copied() {
+                section_header(ui, &format!("PLATFORM #{i}"));
+                let mut edited = plat;
+                let mut changed = false;
+                let mut undo_src: Option<(egui::Id, bool)> = None;
+                ui.horizontal(|ui| {
+                    ui.label("Kind:");
+                    ComboBox::from_id_salt("sel_plat_kind")
+                        .selected_text(platform_kind_label(edited.kind))
+                        .show_ui(ui, |ui| {
+                            for kind in [
+                                PlatformKind::SolidBlock,
+                                PlatformKind::OneWayLedge,
+                                PlatformKind::MovingRail,
+                                PlatformKind::BrittleGrate,
+                            ] {
+                                if ui
+                                    .selectable_value(&mut edited.kind, kind, platform_kind_label(kind))
+                                    .clicked()
+                                {
+                                    changed = true;
+                                }
+                            }
+                        });
+                });
+                if edit_world_rect_rows(ui, &mut edited.rect, &mut undo_src) {
+                    changed = true;
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Depth Z:");
+                    let r = ui.add(DragValue::new(&mut edited.depth_z).speed(0.1).range(0.0..=5.0));
+                    if r.changed() {
+                        record_undo_source(&mut undo_src, &r);
+                        changed = true;
+                    }
+                });
+                if edited.kind == PlatformKind::MovingRail {
+                    if edit_vec2_row(ui, "End Offset", &mut edited.end_offset, &mut undo_src) {
+                        changed = true;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Cycle Bars:");
+                        let r = ui.add(DragValue::new(&mut edited.cycle_bars).range(1..=16));
+                        if r.changed() {
+                            record_undo_source(&mut undo_src, &r);
+                            changed = true;
+                        }
+                    });
+                }
+                if changed {
+                    apply_coalesced_undo(state, undo_src);
+                    state.level.platforms[i] = edited;
+                    state.dirty = true;
+                }
+                ui.add_space(6.0);
+                if ui.button(RichText::new("DELETE").color(ACID_MAGENTA)).clicked() {
+                    state.delete_selected();
+                }
+            } else {
+                state.selection = Selection::None;
+            }
+        }
+        Selection::Ladder(i) => {
+            if let Some(lad) = state.level.ladders.get(i).copied() {
+                section_header(ui, &format!("LADDER #{i}"));
+                let mut edited = lad;
+                let mut changed = false;
+                let mut undo_src: Option<(egui::Id, bool)> = None;
+                ui.horizontal(|ui| {
+                    ui.label("X / Width:");
+                    let rx = ui.add(DragValue::new(&mut edited.x).speed(0.25).range(-80.0..=80.0));
+                    let rw = ui.add(DragValue::new(&mut edited.width).speed(0.05).range(0.3..=3.0));
+                    if rx.changed() {
+                        record_undo_source(&mut undo_src, &rx);
+                        changed = true;
+                    }
+                    if rw.changed() {
+                        record_undo_source(&mut undo_src, &rw);
+                        changed = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Y Min / Max:");
+                    let r0 = ui.add(DragValue::new(&mut edited.y_min).speed(0.25).range(-80.0..=80.0));
+                    let r1 = ui.add(DragValue::new(&mut edited.y_max).speed(0.25).range(-80.0..=80.0));
+                    if edited.y_min > edited.y_max - 0.5 {
+                        edited.y_max = edited.y_min + 0.5;
+                    }
+                    if r0.changed() {
+                        record_undo_source(&mut undo_src, &r0);
+                        changed = true;
+                    }
+                    if r1.changed() {
+                        record_undo_source(&mut undo_src, &r1);
+                        changed = true;
+                    }
+                });
+                if changed {
+                    apply_coalesced_undo(state, undo_src);
+                    state.level.ladders[i] = edited;
+                    state.dirty = true;
+                }
+                ui.add_space(6.0);
+                if ui.button(RichText::new("DELETE").color(ACID_MAGENTA)).clicked() {
+                    state.delete_selected();
+                }
+            } else {
+                state.selection = Selection::None;
+            }
+        }
+        Selection::BeatPlatform(i) => {
+            if let Some(bp) = state.level.beat_platforms.get(i).copied() {
+                section_header(ui, &format!("BEAT PLATFORM #{i}"));
+                let mut edited = bp;
+                let mut changed = false;
+                let mut undo_src: Option<(egui::Id, bool)> = None;
+                ui.horizontal(|ui| {
+                    ui.label("Kind:");
+                    ComboBox::from_id_salt("sel_bp_kind")
+                        .selected_text(beat_plat_kind_label(edited.kind))
+                        .show_ui(ui, |ui| {
+                            for kind in [
+                                BeatPlatformKind::Phasing,
+                                BeatPlatformKind::KickPiston,
+                                BeatPlatformKind::ClankAlternatingA,
+                                BeatPlatformKind::ClankAlternatingB,
+                            ] {
+                                if ui
+                                    .selectable_value(&mut edited.kind, kind, beat_plat_kind_label(kind))
+                                    .clicked()
+                                {
+                                    changed = true;
+                                }
+                            }
+                        });
+                });
+                if edit_world_rect_rows(ui, &mut edited.rect, &mut undo_src) {
+                    changed = true;
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Beats:");
+                    for b in 0..4u8 {
+                        let mut on = ((edited.active_beats_mask >> b) & 1) != 0;
+                        if ui.checkbox(&mut on, format!("B{}", b + 1)).changed() {
+                            if on {
+                                edited.active_beats_mask |= 1 << b;
+                            } else if (edited.active_beats_mask & !(1 << b)) != 0 {
+                                edited.active_beats_mask &= !(1 << b);
+                            }
+                            changed = true;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Subdiv:");
+                    ComboBox::from_id_salt("sel_bp_subdiv")
+                        .selected_text(match edited.subdivision {
+                            BeatSubdiv::Quarter => "Quarter",
+                            BeatSubdiv::Eighth => "Eighth",
+                        })
+                        .show_ui(ui, |ui| {
+                            if ui.selectable_value(&mut edited.subdivision, BeatSubdiv::Quarter, "Quarter").clicked() {
+                                changed = true;
+                            }
+                            if ui.selectable_value(&mut edited.subdivision, BeatSubdiv::Eighth, "Eighth").clicked() {
+                                changed = true;
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Piston Lift (m):");
+                    let r = ui.add(DragValue::new(&mut edited.piston_lift).speed(0.1).range(0.0..=12.0));
+                    if r.changed() {
+                        record_undo_source(&mut undo_src, &r);
+                        changed = true;
+                    }
+                });
+                if ui.checkbox(&mut edited.one_way, "One-Way Ledge").changed() {
+                    changed = true;
+                }
+                if changed {
+                    apply_coalesced_undo(state, undo_src);
+                    state.level.beat_platforms[i] = edited;
+                    state.dirty = true;
+                }
+                ui.add_space(6.0);
+                if ui.button(RichText::new("DELETE").color(ACID_MAGENTA)).clicked() {
+                    state.delete_selected();
+                }
+            } else {
+                state.selection = Selection::None;
+            }
+        }
+        Selection::PadZone(i) => {
+            if let Some(pz) = state.level.pad_zones.get(i).copied() {
+                section_header(ui, &format!("PAD ZONE #{i}"));
+                let mut edited = pz;
+                let mut changed = false;
+                let mut undo_src: Option<(egui::Id, bool)> = None;
+                ui.horizontal(|ui| {
+                    ui.label("Kind:");
+                    ComboBox::from_id_salt("sel_pz_kind")
+                        .selected_text(pad_zone_kind_label(edited.kind))
+                        .show_ui(ui, |ui| {
+                            for kind in [
+                                PadZoneKind::HarmonicBridge,
+                                PadZoneKind::ThermalUpdraft,
+                                PadZoneKind::SkyStep,
+                                PadZoneKind::LowGravityAura,
+                            ] {
+                                if ui
+                                    .selectable_value(&mut edited.kind, kind, pad_zone_kind_label(kind))
+                                    .clicked()
+                                {
+                                    changed = true;
+                                }
+                            }
+                        });
+                });
+                if edit_world_rect_rows(ui, &mut edited.rect, &mut undo_src) {
+                    changed = true;
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Lift Force:");
+                    let r = ui.add(DragValue::new(&mut edited.lift_force).speed(0.5).range(-10.0..=50.0));
+                    if r.changed() {
+                        record_undo_source(&mut undo_src, &r);
+                        changed = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Min Cutoff Hz:");
+                    let r = ui.add(DragValue::new(&mut edited.min_cutoff_hz).speed(50.0).range(0.0..=6000.0));
+                    if r.changed() {
+                        record_undo_source(&mut undo_src, &r);
+                        changed = true;
+                    }
+                });
+                if changed {
+                    apply_coalesced_undo(state, undo_src);
+                    state.level.pad_zones[i] = edited;
+                    state.dirty = true;
+                }
+                ui.add_space(6.0);
+                if ui.button(RichText::new("DELETE").color(ACID_MAGENTA)).clicked() {
+                    state.delete_selected();
+                }
+            } else {
+                state.selection = Selection::None;
+            }
+        }
+        Selection::SpectrumGate(i) => {
+            if let Some(sg) = state.level.spectrum_gates.get(i).cloned() {
+                section_header(ui, &format!("SPECTRUM GATE #{i}"));
+                let mut edited = sg;
+                let mut changed = false;
+                let mut undo_src: Option<(egui::Id, bool)> = None;
+                if edit_world_rect_rows(ui, &mut edited.rect, &mut undo_src) {
+                    changed = true;
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Target Band:");
+                    ComboBox::from_id_salt("sel_sg_band")
+                        .selected_text(spectrum_band_label(edited.target_band))
+                        .show_ui(ui, |ui| {
+                            for b in [
+                                SpectrumBandTarget::Low,
+                                SpectrumBandTarget::Mid,
+                                SpectrumBandTarget::High,
+                                SpectrumBandTarget::TotalEnergy,
+                                SpectrumBandTarget::MasteredFlow,
+                            ] {
+                                if ui
+                                    .selectable_value(&mut edited.target_band, b, spectrum_band_label(b))
+                                    .clicked()
+                                {
+                                    changed = true;
+                                }
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Min Thresh:");
+                    let r = ui.add(Slider::new(&mut edited.min_threshold, 0.0..=1.2));
+                    if r.changed() {
+                        record_undo_source(&mut undo_src, &r);
+                        changed = true;
+                    }
+                });
+                let mut has_max = edited.max_threshold.is_some();
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut has_max, "Max Thresh:").changed() {
+                        edited.max_threshold = if has_max {
+                            Some((edited.min_threshold + 0.35).min(1.5))
+                        } else {
+                            None
+                        };
+                        changed = true;
+                    }
+                    if let Some(max_t) = &mut edited.max_threshold {
+                        let r = ui.add(DragValue::new(max_t).speed(0.05).range(edited.min_threshold..=1.5));
+                        if r.changed() {
+                            record_undo_source(&mut undo_src, &r);
+                            changed = true;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Sustain (s):");
+                    let r = ui.add(DragValue::new(&mut edited.sustain_secs).speed(0.05).range(0.0..=5.0));
+                    if r.changed() {
+                        record_undo_source(&mut undo_src, &r);
+                        changed = true;
+                    }
+                });
+                if ui.checkbox(&mut edited.stay_open_once_breached, "Stay Open Once Breached").changed() {
+                    changed = true;
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Label:");
+                    let r = ui.text_edit_singleline(&mut edited.label);
+                    if r.changed() {
+                        record_undo_source(&mut undo_src, &r);
+                        changed = true;
+                    }
+                });
+                if changed {
+                    apply_coalesced_undo(state, undo_src);
+                    state.level.spectrum_gates[i] = edited;
+                    state.dirty = true;
+                }
+                ui.add_space(6.0);
+                if ui.button(RichText::new("DELETE").color(ACID_MAGENTA)).clicked() {
+                    state.delete_selected();
+                }
+            } else {
+                state.selection = Selection::None;
+            }
+        }
+        Selection::VistaZone(i) => {
+            if let Some(vz) = state.level.vista_zones.get(i).copied() {
+                section_header(ui, &format!("VISTA ZONE #{i}"));
+                let mut edited = vz;
+                let mut changed = false;
+                let mut undo_src: Option<(egui::Id, bool)> = None;
+                if edit_world_rect_rows(ui, &mut edited.trigger_rect, &mut undo_src) {
+                    changed = true;
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Zoom Scale:");
+                    let r = ui.add(Slider::new(&mut edited.zoom_scale, 0.40..=1.40));
+                    if r.changed() {
+                        record_undo_source(&mut undo_src, &r);
+                        changed = true;
+                    }
+                });
+                if changed {
+                    apply_coalesced_undo(state, undo_src);
+                    state.level.vista_zones[i] = edited;
+                    state.dirty = true;
+                }
+                ui.add_space(6.0);
+                if ui.button(RichText::new("DELETE").color(ACID_MAGENTA)).clicked() {
+                    state.delete_selected();
+                }
+            } else {
+                state.selection = Selection::None;
+            }
+        }
+        Selection::CameraBounds => {
+            if let Some(mut cb) = state.level.camera_bounds {
+                section_header(ui, "CAMERA BOUNDS");
+                let mut undo_src: Option<(egui::Id, bool)> = None;
+                if edit_world_rect_rows(ui, &mut cb, &mut undo_src) {
+                    apply_coalesced_undo(state, undo_src);
+                    state.level.camera_bounds = Some(cb);
+                    state.dirty = true;
+                }
+                ui.add_space(6.0);
+                if ui.button(RichText::new("CLEAR BOUNDS").color(ACID_MAGENTA)).clicked() {
+                    state.delete_selected();
+                }
+            } else {
+                state.selection = Selection::None;
+            }
+        }
     }
 }
 
@@ -1688,7 +2808,7 @@ fn draw_level_config_inspector(ui: &mut Ui, state: &mut EditorState) {
         let rx = ui.add(
             DragValue::new(&mut lvl.arena_half_size[0])
                 .speed(0.5)
-                .range(6.0..=28.0),
+                .range(6.0..=80.0),
         );
         if rx.changed() {
             record_undo_source(&mut undo_src, &rx);
@@ -1697,11 +2817,113 @@ fn draw_level_config_inspector(ui: &mut Ui, state: &mut EditorState) {
         let ry = ui.add(
             DragValue::new(&mut lvl.arena_half_size[1])
                 .speed(0.5)
-                .range(5.0..=22.0),
+                .range(5.0..=60.0),
         );
         if ry.changed() {
             record_undo_source(&mut undo_src, &ry);
             changed = true;
+        }
+    });
+
+    ui.add_space(6.0);
+    section_header(ui, "2.5D SIDE-SCROLLING");
+    let prev_persp = lvl.perspective;
+    ui.horizontal(|ui| {
+        ui.label("Perspective:");
+        ComboBox::from_id_salt("lvl_perspective")
+            .selected_text(match lvl.perspective {
+                StagePerspective::Isometric2To1 => "2:1 Isometric",
+                StagePerspective::SideScroll25D => "2.5D Side-Scroll",
+            })
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_value(
+                        &mut lvl.perspective,
+                        StagePerspective::Isometric2To1,
+                        "2:1 Isometric",
+                    )
+                    .clicked()
+                {
+                    changed = true;
+                }
+                if ui
+                    .selectable_value(
+                        &mut lvl.perspective,
+                        StagePerspective::SideScroll25D,
+                        "2.5D Side-Scroll",
+                    )
+                    .clicked()
+                {
+                    changed = true;
+                }
+            });
+    });
+    if lvl.perspective != prev_persp {
+        state.view_mode = EditorViewMode::default_for_perspective(lvl.perspective);
+    }
+    ui.horizontal(|ui| {
+        ui.label("Parallax:");
+        ComboBox::from_id_salt("lvl_parallax_theme")
+            .selected_text(parallax_theme_label(lvl.parallax_theme))
+            .show_ui(ui, |ui| {
+                for th in [
+                    ParallaxTheme::NeukoellnRain,
+                    ParallaxTheme::AltbauShaft,
+                    ParallaxTheme::BoilerFoundry,
+                    ParallaxTheme::UBahnTunnel,
+                    ParallaxTheme::RelayTower,
+                    ParallaxTheme::SubstationOverdrive,
+                    ParallaxTheme::AnechoicVoid,
+                    ParallaxTheme::KottiClub,
+                ] {
+                    if ui
+                        .selectable_value(&mut lvl.parallax_theme, th, parallax_theme_label(th))
+                        .clicked()
+                    {
+                        changed = true;
+                    }
+                }
+            });
+    });
+    ui.horizontal(|ui| {
+        ui.label("Gravity:");
+        let r = ui.add(DragValue::new(&mut lvl.gravity).speed(0.5).range(5.0..=80.0));
+        if r.changed() {
+            record_undo_source(&mut undo_src, &r);
+            changed = true;
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Init Ch:");
+        for (ch, lbl) in [(0u8, "1:LD"), (1, "2:BS"), (2, "3:PD"), (3, "4:BT")] {
+            let mut on = ((lvl.initial_channel_mask >> ch) & 1) != 0;
+            if ui.checkbox(&mut on, lbl).changed() {
+                if on {
+                    lvl.initial_channel_mask |= 1 << ch;
+                } else {
+                    lvl.initial_channel_mask &= !(1 << ch);
+                }
+                state.editor_channel_mask = lvl.initial_channel_mask;
+                changed = true;
+            }
+        }
+    });
+    let mut has_bounds = lvl.camera_bounds.is_some();
+    ui.horizontal(|ui| {
+        if ui.checkbox(&mut has_bounds, "Camera Bounds").changed() {
+            lvl.camera_bounds = if has_bounds {
+                Some(WorldRect::new(
+                    [-lvl.arena_half_size[0], -4.0],
+                    [lvl.arena_half_size[0], 12.0],
+                ))
+            } else {
+                None
+            };
+            changed = true;
+        }
+        if lvl.camera_bounds.is_some() && ui.small_button("Edit Box").clicked() {
+            state.selection = Selection::CameraBounds;
+            state.inspector_tab = InspectorTab::SelectedEntity;
         }
     });
 
@@ -2130,7 +3352,7 @@ fn edit_vec2_row(
             DragValue::new(&mut pos[0])
                 .prefix("X:")
                 .speed(0.25)
-                .range(-30.0..=30.0),
+                .range(-100.0..=100.0),
         );
         if rx.changed() {
             record_undo_source(undo_src, &rx);
@@ -2140,7 +3362,7 @@ fn edit_vec2_row(
             DragValue::new(&mut pos[1])
                 .prefix("Y:")
                 .speed(0.25)
-                .range(-30.0..=30.0),
+                .range(-100.0..=100.0),
         );
         if ry.changed() {
             record_undo_source(undo_src, &ry);
@@ -2231,6 +3453,12 @@ fn biome_accent_color(biome: BiomeKind) -> Color32 {
 fn tool_short_name(tool: EditorTool) -> &'static str {
     match tool {
         EditorTool::Select => "SELECT / DRAG",
+        EditorTool::DrawPlatform(k) => platform_kind_label(k),
+        EditorTool::DrawLadder => "DRAW LADDER",
+        EditorTool::DrawBeatPlatform(k) => beat_plat_kind_label(k),
+        EditorTool::DrawPadZone(k) => pad_zone_kind_label(k),
+        EditorTool::DrawSpectrumGate => "DRAW SPECTRUM GATE",
+        EditorTool::DrawVistaZone => "DRAW VISTA ZONE",
         EditorTool::PlaceEntry => "PLACE ENTRY",
         EditorTool::PlaceExit => "PLACE EXIT",
         EditorTool::PlaceEnemy(k) => enemy_visual_meta(k).0,
@@ -2239,6 +3467,116 @@ fn tool_short_name(tool: EditorTool) -> &'static str {
         EditorTool::PlaceCrate(_) => "PLACE CRATE",
         EditorTool::PlacePickup => "PLACE PICKUP",
         EditorTool::Delete => "DELETE TOOL",
+    }
+}
+
+fn world_rect_to_canvas(state: &EditorState, wr: &WorldRect, canvas_rect: Rect) -> Rect {
+    let tl = state.world_to_canvas(Vec2::new(wr.min[0], wr.max[1]), canvas_rect);
+    let br = state.world_to_canvas(Vec2::new(wr.max[0], wr.min[1]), canvas_rect);
+    Rect::from_two_pos(tl, br)
+}
+
+fn edit_world_rect_rows(
+    ui: &mut Ui,
+    rect: &mut WorldRect,
+    undo_src: &mut Option<(egui::Id, bool)>,
+) -> bool {
+    let mut changed = false;
+    if edit_vec2_row(ui, "Min (m)", &mut rect.min, undo_src) {
+        if rect.min[0] > rect.max[0] - 0.5 {
+            rect.max[0] = rect.min[0] + 0.5;
+        }
+        if rect.min[1] > rect.max[1] - 0.5 {
+            rect.max[1] = rect.min[1] + 0.5;
+        }
+        changed = true;
+    }
+    if edit_vec2_row(ui, "Max (m)", &mut rect.max, undo_src) {
+        if rect.max[0] < rect.min[0] + 0.5 {
+            rect.min[0] = rect.max[0] - 0.5;
+        }
+        if rect.max[1] < rect.min[1] + 0.5 {
+            rect.min[1] = rect.max[1] - 0.5;
+        }
+        changed = true;
+    }
+    changed
+}
+
+fn platform_kind_label(k: PlatformKind) -> &'static str {
+    match k {
+        PlatformKind::SolidBlock => "Solid Block",
+        PlatformKind::OneWayLedge => "One-Way Ledge",
+        PlatformKind::MovingRail => "Moving Rail",
+        PlatformKind::BrittleGrate => "Brittle Grate",
+    }
+}
+
+fn platform_short_label(k: PlatformKind) -> &'static str {
+    match k {
+        PlatformKind::SolidBlock => "Solid",
+        PlatformKind::OneWayLedge => "1Way",
+        PlatformKind::MovingRail => "Rail",
+        PlatformKind::BrittleGrate => "Grate",
+    }
+}
+
+fn beat_plat_kind_label(k: BeatPlatformKind) -> &'static str {
+    match k {
+        BeatPlatformKind::Phasing => "Phasing",
+        BeatPlatformKind::KickPiston => "Kick Piston",
+        BeatPlatformKind::ClankAlternatingA => "Clank Alt A",
+        BeatPlatformKind::ClankAlternatingB => "Clank Alt B",
+    }
+}
+
+fn beat_plat_short_label(k: BeatPlatformKind) -> &'static str {
+    match k {
+        BeatPlatformKind::Phasing => "Phase",
+        BeatPlatformKind::KickPiston => "Piston",
+        BeatPlatformKind::ClankAlternatingA => "Alt A",
+        BeatPlatformKind::ClankAlternatingB => "Alt B",
+    }
+}
+
+fn pad_zone_kind_label(k: PadZoneKind) -> &'static str {
+    match k {
+        PadZoneKind::HarmonicBridge => "Harmonic Bridge",
+        PadZoneKind::ThermalUpdraft => "Thermal Updraft",
+        PadZoneKind::SkyStep => "Sky Step",
+        PadZoneKind::LowGravityAura => "Low-Grav Aura",
+    }
+}
+
+fn pad_zone_short_label(k: PadZoneKind) -> &'static str {
+    match k {
+        PadZoneKind::HarmonicBridge => "Bridge",
+        PadZoneKind::ThermalUpdraft => "Updraft",
+        PadZoneKind::SkyStep => "SkyStep",
+        PadZoneKind::LowGravityAura => "LowGrav",
+    }
+}
+
+fn spectrum_band_label(b: SpectrumBandTarget) -> &'static str {
+    match b {
+        SpectrumBandTarget::Low => "Low",
+        SpectrumBandTarget::Mid => "Mid",
+        SpectrumBandTarget::High => "High",
+        SpectrumBandTarget::TotalEnergy => "Total Energy",
+        SpectrumBandTarget::MasteredFlow => "Mastered Flow",
+    }
+}
+
+fn parallax_theme_label(t: ParallaxTheme) -> &'static str {
+    match t {
+        ParallaxTheme::NeukoellnRain => "Neukölln Rain",
+        ParallaxTheme::AltbauShaft => "Altbau Shaft",
+        ParallaxTheme::BoilerFoundry => "Boiler Foundry",
+        ParallaxTheme::UBahnTunnel => "U-Bahn Tunnel",
+        ParallaxTheme::RelayTower => "Relay Tower",
+        ParallaxTheme::SubstationOverdrive => "Substation Overdrive",
+        ParallaxTheme::AnechoicVoid => "Anechoic Void",
+        ParallaxTheme::KottiClub => "Kotti Club",
     }
 }
 
@@ -2295,5 +3633,12 @@ fn selection_world_pos_and_radius(state: &EditorState, sel: Selection) -> Option
             .pickups
             .get(i)
             .map(|p| (Vec2::new(p.pos[0], p.pos[1]), 0.5)),
+        Selection::Platform(_)
+        | Selection::Ladder(_)
+        | Selection::BeatPlatform(_)
+        | Selection::PadZone(_)
+        | Selection::SpectrumGate(_)
+        | Selection::VistaZone(_)
+        | Selection::CameraBounds => None,
     }
 }

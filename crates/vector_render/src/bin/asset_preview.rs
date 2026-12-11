@@ -6,25 +6,29 @@ use anim_rig::AoiRigState;
 use engine_core::world::{
     ArenaObstacle, AttackSnapshot, EnemySnapshot, GameWorld, HazardKind, HazardSnapshot,
     ObstacleKind, PadFieldSnapshot, PhaseTetherSnapshot, PickupKind, PickupSnapshot,
-    RailSurgeSnapshot, RenderSnapshot, SimInput, SlideRibbonSnapshot, SupplyCrate, SupplyDropKind,
-    VisualEvent, VoltagePylon,
+    RailSurgeSnapshot, RenderSnapshot, SimInput, SlideRibbonSnapshot, SpectralMixState,
+    SupplyCrate, SupplyDropKind, VisualEvent, VoltagePylon,
 };
 use game_data::{
-    Act1ZoneId, AoiAnimState, AoiExpression, AoiPaletteId, EnemyKind, RainDensity, SoundcheckMode,
-    Waveform,
+    Act1ZoneId, AoiAnimState, AoiExpression, AoiPaletteId, BeatPlatformKind, BeatPlatformSpec,
+    BeatSubdiv, EnemyKind, LadderSpec, LevelRegistry, PadZoneKind, PadZoneSpec, ParallaxTheme,
+    PlatformKind, PlatformSpec, RainDensity, SoundcheckMode, SpectrumBandTarget, SpectrumGateSpec,
+    StagePerspective, Waveform, WorldRect,
 };
 use glam::Vec2;
 use kurbo::{Affine, Ellipse, Line, Rect, Stroke};
 use synth_dsp::telemetry::AudioTelemetry;
 use vello::peniko::Fill;
 use vector_render::{
-    palette, HeadlessGpu, Isometric2To1, RenderEffectsConfig, SceneComposer, SvgLibrary,
-    VectorGpuRenderer,
+    compose_fixed_2d_studio, draw_aoi_sidescroll, palette, HeadlessGpu, Isometric2To1,
+    RenderEffectsConfig, SceneComposer, SideScroll25D, SideScrollVisualState, StudioHotspotId,
+    SvgLibrary, VectorGpuRenderer,
 };
 
 struct CliArgs {
     asset: String,
     anim: Option<AoiAnimState>,
+    parkour_sheet: bool,
     palette: AoiPaletteId,
     frames: usize,
     width: u32,
@@ -42,6 +46,16 @@ fn parse_anim(s: &str) -> Option<AoiAnimState> {
         "pad_cast" | "pad" => Some(AoiAnimState::PadCast),
         "perc_parry" | "parry" => Some(AoiAnimState::PercParry),
         "hit_recoil" | "recoil" => Some(AoiAnimState::HitRecoil),
+        "jump_ascend" | "jump" => Some(AoiAnimState::JumpAscend),
+        "double_jump" | "double_jump_spin" => Some(AoiAnimState::DoubleJumpSpin),
+        "fall" | "fall_descend" => Some(AoiAnimState::FallDescend),
+        "wall_slide" => Some(AoiAnimState::WallSlide),
+        "ledge_hang" => Some(AoiAnimState::LedgeHang),
+        "ledge_vault" => Some(AoiAnimState::LedgeVault),
+        "ladder_climb" | "ladder" => Some(AoiAnimState::LadderClimb),
+        "air_dash" => Some(AoiAnimState::AirDash),
+        "bass_guard" => Some(AoiAnimState::BassGuard),
+        "bass_slam" => Some(AoiAnimState::BassSlam),
         _ => None,
     }
 }
@@ -59,6 +73,7 @@ fn parse_args() -> CliArgs {
     let mut args = std::env::args().skip(1);
     let mut asset = "aoi".to_string();
     let mut anim = None;
+    let mut parkour_sheet = false;
     let mut palette_id = AoiPaletteId::OliveClassic;
     let mut frames = 1usize;
     let mut width = 1280u32;
@@ -76,9 +91,13 @@ fn parse_args() -> CliArgs {
             }
             "--anim" => {
                 if let Some(v) = args.next() {
-                    anim = parse_anim(&v);
-                    if anim.is_none() {
-                        eprintln!("Unknown --anim '{v}', defaulting to Idle");
+                    if v == "parkour" {
+                        parkour_sheet = true;
+                    } else {
+                        anim = parse_anim(&v);
+                        if anim.is_none() {
+                            eprintln!("Unknown --anim '{v}', defaulting to Idle");
+                        }
                     }
                 }
             }
@@ -115,9 +134,10 @@ fn parse_args() -> CliArgs {
         }
     }
 
-    if (anim.is_some() || frames > 1) && (!width_set || !height_set) {
-        let cols = frames.min(6) as u32;
-        let rows = (frames as u32).div_ceil(cols);
+    if (anim.is_some() || parkour_sheet || frames > 1) && (!width_set || !height_set) {
+        let count = if parkour_sheet { 10 } else { frames };
+        let cols = if parkour_sheet { 5 } else { count.min(6) as u32 };
+        let rows = (count as u32).div_ceil(cols);
         if !width_set {
             width = cols * 300;
         }
@@ -129,6 +149,7 @@ fn parse_args() -> CliArgs {
     CliArgs {
         asset,
         anim,
+        parkour_sheet,
         palette: palette_id,
         frames,
         width,
@@ -308,6 +329,174 @@ fn render_aoi_strip(
 
         emissive.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &card);
         emissive.append(c_emit, Some(cell_origin_xform));
+        emissive.pop_layer();
+    }
+
+    (base, emissive)
+}
+
+fn render_parkour_contact_sheet(
+    palette_id: AoiPaletteId,
+    width: u32,
+    height: u32,
+    svg: &SvgLibrary,
+) -> (vello::Scene, vello::Scene) {
+    let poses_spec = [
+        (AoiAnimState::JumpAscend, 8usize, 16usize, false),
+        (AoiAnimState::DoubleJumpSpin, 6, 16, false),
+        (AoiAnimState::FallDescend, 8, 16, false),
+        (AoiAnimState::WallSlide, 8, 16, false),
+        (AoiAnimState::LedgeHang, 8, 16, false),
+        (AoiAnimState::LedgeVault, 10, 16, false),
+        (AoiAnimState::LadderClimb, 4, 16, false),
+        (AoiAnimState::AirDash, 8, 16, false),
+        (AoiAnimState::BassGuard, 10, 16, true),
+        (AoiAnimState::BassSlam, 14, 16, false),
+    ];
+    let cols = 5usize;
+    let rows = 2usize;
+    let cell_w = width as f64 / cols as f64;
+    let cell_h = height as f64 / rows as f64;
+
+    let mut base = vello::Scene::new();
+    let mut emissive = vello::Scene::new();
+
+    // Clean studio slate background
+    base.fill(
+        Fill::NonZero,
+        Affine::IDENTITY,
+        palette::BG_NIGHT_SLATE,
+        None,
+        &Rect::new(0.0, 0.0, width as f64, height as f64),
+    );
+
+    let world = GameWorld::with_zone(Act1ZoneId::Stage1SpaetiRain);
+    let mut base_snap = world.snapshot();
+    base_snap.player.pos = Vec2::new(0.0, -0.9);
+    base_snap.player.palette = palette_id;
+    let telemetry = synthetic_audio_telemetry(0.8);
+
+    for (idx, (state, f_idx, total, bass_guard)) in poses_spec.iter().enumerate() {
+        let col = idx % cols;
+        let row = idx / cols;
+        let cell_x0 = col as f64 * cell_w;
+        let cell_y0 = row as f64 * cell_h;
+
+        let card = Rect::new(
+            cell_x0 + 5.0,
+            cell_y0 + 5.0,
+            cell_x0 + cell_w - 5.0,
+            cell_y0 + cell_h - 5.0,
+        );
+        base.fill(
+            Fill::NonZero,
+            Affine::IDENTITY,
+            palette::INK_SECONDARY,
+            None,
+            &card,
+        );
+        base.stroke(
+            &Stroke::new(1.5),
+            Affine::IDENTITY,
+            palette::CONCRETE_BRUTAL,
+            None,
+            &card,
+        );
+
+        let pose = AoiRigState::sample_animation_frame(*state, *f_idx, *total);
+        let cell_vp = Vec2::new(cell_w as f32, cell_h as f32);
+        let cam = SideScroll25D::for_viewport(Vec2::new(0.0, 0.05), 2.95);
+        let mut cell_base = vello::Scene::new();
+        let mut cell_emit = vello::Scene::new();
+
+        // Contextual reference geometry (ground line, wall edge, ledge lip, or ladder rungs)
+        let ground_p = cam.project_ground(Vec2::new(0.0, -0.9), cell_vp);
+        match *state {
+            AoiAnimState::WallSlide => {
+                let wall_x = ground_p.x - 24.0;
+                cell_base.stroke(
+                    &Stroke::new(3.0),
+                    Affine::IDENTITY,
+                    palette::CONCRETE_BRUTAL,
+                    None,
+                    &Line::new((wall_x, 22.0), (wall_x, cell_h - 22.0)),
+                );
+            }
+            AoiAnimState::LedgeHang => {
+                let ledge_y = ground_p.y - 108.0;
+                cell_base.stroke(
+                    &Stroke::new(3.5),
+                    Affine::IDENTITY,
+                    palette::NEON_CYAN_OSC,
+                    None,
+                    &Line::new((ground_p.x - 16.0, ledge_y), (cell_w - 22.0, ledge_y)),
+                );
+            }
+            AoiAnimState::LadderClimb => {
+                for r in [-14.0_f64, 14.0] {
+                    cell_base.stroke(
+                        &Stroke::new(2.2),
+                        Affine::IDENTITY,
+                        palette::CONCRETE_BRUTAL,
+                        None,
+                        &Line::new((ground_p.x + r, 24.0), (ground_p.x + r, cell_h - 24.0)),
+                    );
+                }
+                for ry in (36..((cell_h as i32) - 30)).step_by(24) {
+                    cell_base.stroke(
+                        &Stroke::new(1.8),
+                        Affine::IDENTITY,
+                        palette::CONCRETE_BRUTAL,
+                        None,
+                        &Line::new((ground_p.x - 14.0, ry as f64), (ground_p.x + 14.0, ry as f64)),
+                    );
+                }
+            }
+            _ => {
+                cell_base.stroke(
+                    &Stroke::new(1.2),
+                    Affine::IDENTITY,
+                    palette::with_alpha(palette::NEON_CYAN_OSC, 0.35),
+                    None,
+                    &Line::new((18.0, ground_p.y), (cell_w - 18.0, ground_p.y)),
+                );
+            }
+        }
+
+        let vis_state = SideScrollVisualState {
+            bass_guard_active: *bass_guard,
+            bass_guard_waveform: Waveform::Sine,
+            jump_trail_alpha: if matches!(
+                *state,
+                AoiAnimState::JumpAscend | AoiAnimState::DoubleJumpSpin | AoiAnimState::AirDash
+            ) {
+                0.75
+            } else {
+                0.0
+            },
+            ..Default::default()
+        };
+
+        draw_aoi_sidescroll(
+            &mut cell_base,
+            &mut cell_emit,
+            &base_snap,
+            &vis_state,
+            &pose,
+            &telemetry,
+            cell_vp,
+            cam,
+            svg,
+            0.5,
+        );
+
+        let origin_xform = Affine::translate((cell_x0, cell_y0));
+        base.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &card);
+        base.append(&cell_base, Some(origin_xform));
+        base.pop_layer();
+
+        emissive.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &card);
+        emissive.append(&cell_emit, Some(origin_xform));
         emissive.pop_layer();
     }
 
@@ -622,6 +811,187 @@ fn render_full_scene(
             let (b, e) = composer.compose(&snap, &aoi_pose, &telemetry, vp, svg);
             (b.clone(), e.clone())
         }
+        "studio_2d" => {
+            let mut base = vello::Scene::new();
+            let mut emissive = vello::Scene::new();
+            compose_fixed_2d_studio(
+                &mut base,
+                &mut emissive,
+                vp,
+                1,
+                Some(StudioHotspotId::LeadSynth),
+                None,
+                [true, true, true, true, false, false, false, false],
+                &telemetry,
+                0.25,
+                1.4,
+                palette_id,
+            );
+            (base, emissive)
+        }
+        "sidescroll_vista" => {
+            let reg = LevelRegistry::load_from_disk_or_embedded();
+            let mut lvl = reg.levels[0].1.clone();
+            lvl.display_name = "Neukölln Viaduct Vista".to_string();
+            lvl.perspective = StagePerspective::SideScroll25D;
+            lvl.parallax_theme = ParallaxTheme::NeukoellnRain;
+            lvl.platforms = vec![
+                PlatformSpec {
+                    rect: WorldRect::new([-16.0, -5.0], [-2.2, 0.0]),
+                    kind: PlatformKind::SolidBlock,
+                    depth_z: 0.6,
+                    ..Default::default()
+                },
+                PlatformSpec {
+                    rect: WorldRect::new([3.8, -5.0], [16.0, 0.0]),
+                    kind: PlatformKind::SolidBlock,
+                    depth_z: 0.6,
+                    ..Default::default()
+                },
+                PlatformSpec {
+                    rect: WorldRect::new([9.2, 0.0], [16.0, 9.5]),
+                    kind: PlatformKind::SolidBlock,
+                    depth_z: 0.85,
+                    ..Default::default()
+                },
+                PlatformSpec {
+                    rect: WorldRect::new([5.0, 2.4], [8.2, 2.75]),
+                    kind: PlatformKind::OneWayLedge,
+                    depth_z: 0.4,
+                    ..Default::default()
+                },
+                PlatformSpec {
+                    rect: WorldRect::new([6.2, 5.2], [9.2, 5.75]),
+                    kind: PlatformKind::SolidBlock,
+                    depth_z: 0.5,
+                    ..Default::default()
+                },
+            ];
+            lvl.ladders = vec![LadderSpec {
+                x: 8.65,
+                y_min: 0.0,
+                y_max: 5.2,
+                width: 0.85,
+            }];
+            lvl.beat_platforms = vec![BeatPlatformSpec {
+                rect: WorldRect::new([-8.8, 0.0], [-6.6, 0.55]),
+                kind: BeatPlatformKind::KickPiston,
+                active_beats_mask: 0b1111,
+                subdivision: BeatSubdiv::Quarter,
+                piston_lift: 1.5,
+                one_way: false,
+            }];
+            lvl.pad_zones = vec![PadZoneSpec {
+                rect: WorldRect::new([-2.2, -0.34], [3.8, 0.04]),
+                kind: PadZoneKind::HarmonicBridge,
+                lift_force: 18.0,
+                min_cutoff_hz: 0.0,
+            }];
+            lvl.spectrum_gates = vec![SpectrumGateSpec {
+                rect: WorldRect::new([6.8, 5.75], [7.35, 9.2]),
+                target_band: SpectrumBandTarget::High,
+                min_threshold: 0.4,
+                max_threshold: None,
+                sustain_secs: 0.5,
+                stay_open_once_breached: true,
+                label: "HIGH".to_string(),
+            }];
+
+            let mut world = GameWorld::with_zone(Act1ZoneId::Stage1SpaetiRain);
+            let _ = world.step(&SimInput::default());
+            let mut snap = world.snapshot();
+            snap.player.pos = Vec2::new(-0.1, 2.05);
+            snap.player.anim_state = AoiAnimState::JumpAscend;
+            snap.player.palette = palette_id;
+            snap.clock.beat_pulse = 0.82;
+            snap.spectrum.channel_active = [true, true, true, true, false, false, false, false];
+            snap.spectrum.high = 0.31;
+            snap.enemies = vec![
+                make_enemy(1, EnemyKind::GroundHum, Vec2::new(-11.2, 0.0)),
+                make_enemy(2, EnemyKind::HiPassDrone, Vec2::new(5.6, 0.9)),
+            ];
+            snap.pickups = vec![PickupSnapshot {
+                id: 1,
+                pos: Vec2::new(6.6, 2.9),
+                kind: PickupKind::SignalShards(10),
+                label: "+10".to_string(),
+            }];
+
+            let aoi_pose = AoiRigState::sample_animation_frame(AoiAnimState::JumpAscend, 8, 16);
+            let cam = SideScroll25D::for_viewport(Vec2::new(0.4, 2.2), 0.94);
+            let state = SideScrollVisualState {
+                scale: lvl.scale,
+                beat_platform_active: vec![true],
+                beat_platform_lifts: vec![1.25],
+                gate_breach_progress: vec![0.74],
+                gate_open: vec![false],
+                jump_trail_alpha: 1.0,
+                drum_flashes: [0.25, 0.45, 0.6],
+                time_secs: 1.8,
+                ..Default::default()
+            };
+            let (b, e) = composer.compose_sidescroll_level(
+                &lvl, &snap, &state, &aoi_pose, &telemetry, vp, cam, svg,
+            );
+            (b.clone(), e.clone())
+        }
+        "anechoic_chamber" => {
+            let reg = LevelRegistry::load_from_disk_or_embedded();
+            let mut lvl = reg.levels[0].1.clone();
+            lvl.display_name = "Anechoic Chamber".to_string();
+            lvl.perspective = StagePerspective::SideScroll25D;
+            lvl.parallax_theme = ParallaxTheme::AnechoicVoid;
+            lvl.platforms = vec![
+                PlatformSpec {
+                    rect: WorldRect::new([-15.0, -3.5], [15.0, 0.0]),
+                    kind: PlatformKind::SolidBlock,
+                    depth_z: 0.65,
+                    ..Default::default()
+                },
+                PlatformSpec {
+                    rect: WorldRect::new([-9.5, 2.2], [-5.5, 2.6]),
+                    kind: PlatformKind::OneWayLedge,
+                    depth_z: 0.4,
+                    ..Default::default()
+                },
+                PlatformSpec {
+                    rect: WorldRect::new([5.5, 2.2], [9.5, 2.6]),
+                    kind: PlatformKind::OneWayLedge,
+                    depth_z: 0.4,
+                    ..Default::default()
+                },
+            ];
+
+            let mut world = GameWorld::with_zone(Act1ZoneId::AnechoicChamber);
+            let _ = world.step(&SimInput::default());
+            let mut snap = world.snapshot();
+            snap.player.pos = Vec2::new(-2.4, 0.0);
+            snap.player.anim_state = AoiAnimState::BassGuard;
+            snap.player.palette = palette_id;
+            snap.soundcheck_mode = SoundcheckMode::Shielded;
+            snap.spectrum.low = 0.72;
+            snap.spectrum.mid = 0.80;
+            snap.spectrum.high = 0.66;
+            snap.spectrum.mix_state = SpectralMixState::MasteredFlow;
+            let mut dummy = make_enemy(1, EnemyKind::SoundcheckDummy, Vec2::new(3.6, 0.0));
+            dummy.shield = 75.0;
+            dummy.max_shield = 100.0;
+            snap.enemies = vec![dummy];
+
+            let aoi_pose = AoiRigState::sample_animation_frame(AoiAnimState::BassGuard, 8, 16);
+            let cam = SideScroll25D::for_viewport(Vec2::new(0.2, 2.3), 0.96);
+            let state = SideScrollVisualState {
+                scale: lvl.scale,
+                bass_guard_active: true,
+                bass_guard_waveform: Waveform::Sine,
+                time_secs: 1.0,
+                ..Default::default()
+            };
+            let (b, e) = composer.compose_sidescroll_level(
+                &lvl, &snap, &state, &aoi_pose, &telemetry, vp, cam, svg,
+            );
+            (b.clone(), e.clone())
+        }
         _ => {
             // Rich combat_scene showcase in Stage7SwitchyardGauntlet
             let mut world = GameWorld::with_zone(Act1ZoneId::Stage7SwitchyardGauntlet);
@@ -731,10 +1101,13 @@ fn main() {
         .expect("VectorGpuRenderer created");
 
     let (base, emissive) = if cli.asset == "aoi" {
-        let anim = cli.anim.unwrap_or(AoiAnimState::Idle);
-        if cli.frames > 1 || cli.anim.is_some() {
-            render_aoi_strip(anim, cli.palette, cli.frames, cli.width, cli.height, &svg)
+        if cli.parkour_sheet {
+            render_parkour_contact_sheet(cli.palette, cli.width, cli.height, &svg)
         } else {
+            let anim = cli.anim.unwrap_or(AoiAnimState::Idle);
+            if cli.frames > 1 || cli.anim.is_some() {
+                render_aoi_strip(anim, cli.palette, cli.frames, cli.width, cli.height, &svg)
+            } else {
             let mut composer = SceneComposer::new();
             let world = GameWorld::with_zone(Act1ZoneId::Stage1SpaetiRain);
             let mut snap = world.snapshot();
@@ -773,7 +1146,8 @@ fn main() {
                 None,
                 &ring,
             );
-            (b_clone, e_clone)
+                (b_clone, e_clone)
+            }
         }
     } else if matches!(
         cli.asset.as_str(),

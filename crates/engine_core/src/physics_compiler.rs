@@ -31,6 +31,102 @@ fn sanitize_waveform(waveform: Waveform) -> Waveform {
     }
 }
 
+/// Deterministically compiled 3-band spectral profile (`Low: 20..250 Hz`, `Mid: 250..2500 Hz`,
+/// `High: 2500..16000 Hz`) from oscillator waveforms, mix, and ladder filter.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CompiledSpectralProfile {
+    pub low: f32,
+    pub mid: f32,
+    pub high: f32,
+}
+
+#[inline]
+fn waveform_spectral_weights(waveform: Waveform) -> (f32, f32, f32) {
+    match waveform {
+        Waveform::Sine => (0.85, 0.22, 0.02),
+        Waveform::TriangleSub => (0.80, 0.35, 0.08),
+        Waveform::Square { .. } => (0.48, 0.62, 0.38),
+        Waveform::PwmSquare { .. } => (0.45, 0.65, 0.45),
+        Waveform::Sawtooth => (0.40, 0.68, 0.58),
+        Waveform::SuperSaw { .. } => (0.42, 0.75, 0.68),
+        Waveform::HardSyncAcid { sync_ratio } => {
+            let ratio_boost = ((finite_clamp(sync_ratio, 1.0, 8.0, 2.5) - 1.0) / 7.0) * 0.14;
+            (0.28, 0.72, (0.76 + ratio_boost).min(0.95))
+        }
+        Waveform::Noise => (0.20, 0.55, 0.85),
+    }
+}
+
+fn compile_spectral_profile(
+    slot_type: SlotType,
+    osc1_wf: Waveform,
+    osc1_mix: f32,
+    osc2_wf: Waveform,
+    osc2_mix: f32,
+    cutoff_hz: f32,
+    resonance_q: f32,
+) -> CompiledSpectralProfile {
+    let (l1, m1, h1) = waveform_spectral_weights(osc1_wf);
+    let (l2, m2, h2) = waveform_spectral_weights(osc2_wf);
+    let w1 = finite_clamp(osc1_mix, 0.0, 2.0, 1.0);
+    let w2 = finite_clamp(osc2_mix, 0.0, 2.0, 0.35);
+    let total_w = (w1 + w2).max(0.25);
+
+    let mut low = (l1 * w1 + l2 * w2) / total_w;
+    let mut mid = (m1 * w1 + m2 * w2) / total_w;
+    let mut high = (h1 * w1 + h2 * w2) / total_w;
+
+    // Register & slot-role emphasis
+    match slot_type {
+        SlotType::SubBass => {
+            low *= 1.25;
+            mid *= 0.65;
+            high *= 0.35;
+        }
+        SlotType::LeadArp => {
+            low *= 0.55;
+            mid *= 1.05;
+            high *= 1.05;
+        }
+        SlotType::PadTexture => {
+            low *= 0.80;
+            mid *= 1.00;
+            high *= 0.75;
+        }
+        SlotType::PercTrigger => {
+            low *= 0.75;
+            mid *= 1.00;
+            high *= 1.10;
+        }
+    }
+
+    // 4-pole ladder filter attenuation across 20..250 Hz, 250..2500 Hz, 2500..16000 Hz
+    let cut = finite_clamp(cutoff_hz, 40.0, 16_000.0, 1000.0);
+    let res = finite_clamp(resonance_q, 0.0, 0.99, 0.4);
+    let low_pass = (cut / 180.0).clamp(0.25, 1.0);
+    let mid_pass = ((cut - 140.0) / 1100.0).clamp(0.08, 1.0);
+    let high_pass = ((cut - 900.0) / 3200.0).clamp(0.02, 1.0);
+
+    low *= low_pass;
+    mid *= mid_pass;
+    high *= high_pass;
+
+    // Filter resonance peak around cutoff band
+    if cut < 350.0 {
+        low += res * 0.25;
+    } else if cut < 2200.0 {
+        mid += res * 0.28;
+    } else {
+        high += res * 0.28;
+    }
+
+    CompiledSpectralProfile {
+        low: finite_clamp(low, 0.0, 1.2, 0.0),
+        mid: finite_clamp(mid, 0.0, 1.2, 0.0),
+        high: finite_clamp(high, 0.0, 1.2, 0.0),
+    }
+}
+
 /// Deterministically compiled combat stats derived solely from a `PatchCartridge`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledPatchStats {
@@ -38,6 +134,7 @@ pub struct CompiledPatchStats {
     pub primary_waveform: Waveform,
     pub cutoff_hz: f32,
     pub release_ms: f32,
+    pub spectral_profile: CompiledSpectralProfile,
     pub range: f32,
     pub projectile_speed: f32,
     pub width: f32,
@@ -305,12 +402,22 @@ impl CompiledPatchStats {
         let lfo_rate_hz = finite_clamp(lfo.rate_hz, 0.0, 40.0, 1.0);
         let lfo_depth = finite_clamp(lfo.depth, 0.0, 1.0, 0.0);
         let polyphony_cost = (polyphony_cost * 0.65).max(0.5);
+        let spectral_profile = compile_spectral_profile(
+            patch.slot_type,
+            primary_waveform,
+            osc1.mix,
+            secondary_waveform,
+            osc2.mix,
+            cutoff_hz,
+            res_q,
+        );
 
         Self {
             slot_type: patch.slot_type,
             primary_waveform,
             cutoff_hz,
             release_ms,
+            spectral_profile,
             range,
             projectile_speed,
             width,

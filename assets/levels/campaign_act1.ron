@@ -1,5 +1,6 @@
 (
     studio_file: "studio_act1.level.ron",
+    anechoic_file: Some("anechoic_chamber.level.ron"),
     stage_files: [
         "stage_01_spaeti_rain.level.ron",
         "stage_02_back_alley.level.ron",

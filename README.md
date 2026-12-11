@@ -63,30 +63,32 @@ The standalone `dist/` folder ships **both** executables side-by-side with live 
 cargo run -p app_runner --release
 cargo run -p level_editor --release
 
-# Run full workspace test suite (65 tests across all 7 crates)
+# Run full workspace test suite (87 tests across all 7 crates)
 cargo test --workspace
 
 # Run 4K / 120 FPS GPU vector + rain + particles + bloom stress benchmark
 cargo run -p vector_render --release --bin perf_bench -- --res 3840x2160 --paths 5000 --frames 60
 
-# Run automated Act I playtest screenshot suite (Main Menu, Bitwig 4-Bar Studio DAW, Synth/Piano Roll, Upgrades, Stages 1/4/8, Custom --level)
-cargo run -p app_runner -- --playtest-session target/playtest_v2
+# Run automated Iteration 3 playtest screenshot suite (5-Act Menu, Fixed 2D Studio, Bitwig 4-Bar DAW, Stage Corkboard + Spectrum Monitor, Anechoic Chamber, Stages 1/4/6/8)
+cargo run -p app_runner -- --playtest-session target/playtest_v3
 
-# Render headless Level Editor viewport snapshots (2:1 Iso or Top-Down CAD)
-cargo run -p level_editor -- --level assets/levels/stage_03_altbau_hinterhof.level.ron --editor-screenshot target/editor_shots/editor_iso_stage3.png
-cargo run -p level_editor -- --level assets/levels/stage_08_substation_boss.level.ron --topdown --editor-screenshot target/editor_shots/editor_topdown_stage8.png
+# Render headless 2.5D Side-Scrolling & Ortho CAD Level Editor snapshots
+cargo run -p level_editor -- --level assets/levels/anechoic_chamber.level.ron --editor-screenshot target/iter3_previews/editor_sidescroll_anechoic.png
+cargo run -p level_editor -- --level assets/levels/anechoic_chamber.level.ron --cad --editor-screenshot target/iter3_previews/editor_cad_anechoic.png
 ```
 
 ### Controls (Keyboard + Mouse / Gamepad / Hardware USB-DIN MIDI)
-- **Neukölln WG Studio DAW (Between Stages):**
-  - **`Space`:** Play / Stop 4-bar beat & synth audition loop
-  - **`0` / `` ` ``:** Drums Track (`4-BAR` 64-step overview or `1-BAR` zoom; LMB drag paints, RMB drag erases, Shift+Click cycles velocity, `M`/`S` Mute/Solo, clickable drum audition pads)
-  - **`1`–`4`:** Switch to Synth Track (`1 SUB`, `2 LEAD`, `3 PAD`, `4 PERC`) — 4-Beat × 2-Octave Dark-Scale Piano Roll (clickable scale keys, LMB paint, RMB erase, Shift+LMB accent, Euclidean pulse generator) + Bitwig-style Base Synth Device Strip (`OSC1/OSC2`, 9 rotary knobs incl. `LFO RATE`, Filter/ADSR curves, Presets & Base64 Share)
-  - **`T`:** Fire Soundcheck Test Pulse at the holographic dummy | **`B`:** Hide / Show Studio DAW
-- **Combat Stages (Stage Lock-In Active):**
-  - **`WASD` / Arrows / Left Stick:** Move (screen-aligned 2:1 isometric) | **Mouse / Right Stick:** Aim
-  - **`RMB` / `1`:** Slot 1 — `SUB` | **`LMB` / `2`:** Slot 2 — `LEAD` | **`Q` / `3`:** Slot 3 — `PAD` | **`E` / `Shift` / `4`:** Slot 4 — `PERC` (Active Parry & Heat Vent)
-  - **`Space`:** Tempo-Synced Dash | **`R`:** Half-Time Drop Overload (at 100% Resonance) | **`Esc`:** Pause | **`F11`:** Fullscreen
+- **Fixed 2D Illustrated Studio Hub (Between Stages):**
+  - Click any room hardware station directly: **Lead Synth (`1`)**, **Bass Synth (`2`)**, **Pad Synth (`3`)**, **4-Bar Drum Machine (`4`)**, **Studio Monitors** (live 3-Band Spectrum Preview), **Stage Corkboard** (Stages 1–8 sequential unlocks), **Upgrades Rack**, or the **Anechoic Chamber** door.
+  - Inside the Bitwig/Ableton DAW drawer: **`Space`** Play/Stop preview · **`0`/`` ` ``** Drums (4-Bar 64-step / 1-Bar zoom, click-drag velocity painting, Mute/Solo) · **`1`–`4`** Synths (`1 Lead`, `2 Bass`, `3 Pads`, `4 Parry`) · **`B`** Hide/Show DAW.
+- **Anechoic Chamber & 2.5D Side-Scrolling Stages (*Gris*-Inspired Traversal & Live Mixing):**
+  - **`A` / `D` (or Left/Right):** Fluid momentum run
+  - **`Space`:** Variable Jump (Coyote Time + Jump Buffer) · **`Space → Space` mid-air:** **On-Beat Double Jump** (executes only when timed on-beat!) · Hold mid-air with `3` Pads ON for **Slow-Fall Glide**
+  - **`W` / `S`:** Climb **Ladders** up/down · **Ledge Grab & Fluid Vault** (`W`/`Space`) · **`S + Space`** Drop through one-way ledges · **`S` mid-air (`2` Bass ON):** **Bass Fast-Fall Slam** (shatters brittle grates!)
+  - **`Shift`:** Momentum-conserving Dash (`70%` velocity carry)
+  - **`LMB` / `J`:** `1` Lead Weapon Fire | **`RMB` / `K`:** `2` Bass Guard / Saw Projectile Reflect | **`Q`:** `3` Pad Cast | **`E`:** `4` Active Parry & Heat Vent | **`R`:** Half-Time Drop Overload
+  - **`1`–`8` (or `Z/X/C/V` / Gamepad D-Pad):** Live Sound Channel Activators (`1 Lead`, `2 Bass`, `3 Pads`, `4 Beat`, `5–8` reserved for Acts II–V) — balance `LOW / MID / HIGH / SUM` into **Mastered Flow** or charge **THE DROP**!
+  - **`B` (Anechoic Chamber only):** Hot-Edit DAW live | **`Esc`:** Pause | **`F11`:** Fullscreen
 
 ---
 

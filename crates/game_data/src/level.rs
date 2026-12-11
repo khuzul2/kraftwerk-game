@@ -1,5 +1,6 @@
 //! Data-driven level, enemy catalog, arena fixture, and campaign manifest schemas (`*.level.ron`, `enemies.ron`).
 
+use glam::Vec2;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -9,6 +10,8 @@ use crate::zone::{Act1ZoneId, EnemyKind, StageReward};
 const EMBEDDED_ENEMIES_RON: &str = include_str!("../../../assets/config/enemies.ron");
 const EMBEDDED_CAMPAIGN_RON: &str = include_str!("../../../assets/levels/campaign_act1.ron");
 const EMBEDDED_STUDIO_RON: &str = include_str!("../../../assets/levels/studio_act1.level.ron");
+const EMBEDDED_ANECHOIC_RON: &str =
+    include_str!("../../../assets/levels/anechoic_chamber.level.ron");
 const EMBEDDED_STAGE_01_RON: &str =
     include_str!("../../../assets/levels/stage_01_spaeti_rain.level.ron");
 const EMBEDDED_STAGE_02_RON: &str =
@@ -31,8 +34,260 @@ fn default_one() -> f32 {
     1.0
 }
 
+fn default_gravity() -> f32 {
+    34.0
+}
+
+fn default_channel_mask() -> u8 {
+    0b0000_1111
+}
+
 fn default_zone_id() -> Act1ZoneId {
     Act1ZoneId::Stage1SpaetiRain
+}
+
+/// Stage camera & physics perspective (`Isometric2To1` legacy or `SideScroll25D` Berlin traversal).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum StagePerspective {
+    #[default]
+    Isometric2To1,
+    SideScroll25D,
+}
+
+/// Multi-layer Berlin parallax backdrop theme for 2.5D side-scrolling stages.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ParallaxTheme {
+    #[default]
+    NeukoellnRain,
+    AltbauShaft,
+    BoilerFoundry,
+    UBahnTunnel,
+    RelayTower,
+    SubstationOverdrive,
+    AnechoicVoid,
+    KottiClub,
+}
+
+/// Axis-aligned 2D world-space rectangle (`min <= max` in meters).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+#[serde(default)]
+pub struct WorldRect {
+    pub min: [f32; 2],
+    pub max: [f32; 2],
+}
+
+impl WorldRect {
+    /// Constructs a `WorldRect` from min and max coordinates.
+    pub const fn new(min: [f32; 2], max: [f32; 2]) -> Self {
+        Self { min, max }
+    }
+
+    /// Horizontal span in meters.
+    #[inline]
+    pub fn width(&self) -> f32 {
+        (self.max[0] - self.min[0]).max(0.0)
+    }
+
+    /// Vertical span in meters.
+    #[inline]
+    pub fn height(&self) -> f32 {
+        (self.max[1] - self.min[1]).max(0.0)
+    }
+
+    /// Center `[x, y]` coordinate of this rectangle.
+    #[inline]
+    pub fn center(&self) -> [f32; 2] {
+        [
+            0.5 * (self.min[0] + self.max[0]),
+            0.5 * (self.min[1] + self.max[1]),
+        ]
+    }
+
+    /// Returns `true` if `p` lies inside or on the boundary of this rectangle.
+    #[inline]
+    pub fn contains_point(&self, p: Vec2) -> bool {
+        p.x >= self.min[0] && p.x <= self.max[0] && p.y >= self.min[1] && p.y <= self.max[1]
+    }
+
+    /// Returns `true` if this rectangle overlaps `other`.
+    #[inline]
+    pub fn intersects(&self, other: &WorldRect) -> bool {
+        self.min[0] <= other.max[0]
+            && self.max[0] >= other.min[0]
+            && self.min[1] <= other.max[1]
+            && self.max[1] >= other.min[1]
+    }
+}
+
+/// Platform solidity & behavior archetype for 2.5D side-scrolling stages.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum PlatformKind {
+    #[default]
+    SolidBlock,
+    OneWayLedge,
+    MovingRail,
+    BrittleGrate,
+}
+
+/// Static, one-way, moving, or destructible platform geometry in 2.5D side-scrolling levels.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+#[serde(default)]
+pub struct PlatformSpec {
+    pub rect: WorldRect,
+    pub kind: PlatformKind,
+    pub depth_z: f32,
+    pub end_offset: [f32; 2],
+    pub cycle_bars: u8,
+}
+
+/// Climbable vertical ladder/fire-escape shaft in 2.5D side-scrolling levels.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+#[serde(default)]
+pub struct LadderSpec {
+    pub x: f32,
+    pub y_min: f32,
+    pub y_max: f32,
+    pub width: f32,
+}
+
+/// Beat-synchronized platform subdivision cadence.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum BeatSubdiv {
+    #[default]
+    Quarter,
+    Eighth,
+}
+
+/// Beat-synchronized platform archetype.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum BeatPlatformKind {
+    #[default]
+    Phasing,
+    KickPiston,
+    ClankAlternatingA,
+    ClankAlternatingB,
+}
+
+/// Platform whose solidity or vertical lift locks directly to the 4-bar Drum Machine / BPM clock.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(default)]
+pub struct BeatPlatformSpec {
+    pub rect: WorldRect,
+    pub kind: BeatPlatformKind,
+    pub active_beats_mask: u8,
+    pub subdivision: BeatSubdiv,
+    pub piston_lift: f32,
+    pub one_way: bool,
+}
+
+impl Default for BeatPlatformSpec {
+    fn default() -> Self {
+        Self {
+            rect: WorldRect::default(),
+            kind: BeatPlatformKind::Phasing,
+            active_beats_mask: 0b0000_1111,
+            subdivision: BeatSubdiv::Quarter,
+            piston_lift: 0.0,
+            one_way: false,
+        }
+    }
+}
+
+/// Channel `3` (Pads) environmental resonance field archetype.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum PadZoneKind {
+    #[default]
+    HarmonicBridge,
+    ThermalUpdraft,
+    SkyStep,
+    LowGravityAura,
+}
+
+/// Acoustic traversal zone activated by Channel `3` (`Pads`) harmonic energy.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(default)]
+pub struct PadZoneSpec {
+    pub rect: WorldRect,
+    pub kind: PadZoneKind,
+    pub lift_force: f32,
+    pub min_cutoff_hz: f32,
+}
+
+impl Default for PadZoneSpec {
+    fn default() -> Self {
+        Self {
+            rect: WorldRect::default(),
+            kind: PadZoneKind::HarmonicBridge,
+            lift_force: 18.0,
+            min_cutoff_hz: 0.0,
+        }
+    }
+}
+
+/// Target frequency band or mix state required to open a `SpectrumGateSpec`.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SpectrumBandTarget {
+    Low,
+    Mid,
+    High,
+    #[default]
+    TotalEnergy,
+    MasteredFlow,
+}
+
+/// Puzzle gate unlocked by shaping the live 3-band Frequency Spectrum (`Low / Mid / High / Flow`).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(default)]
+pub struct SpectrumGateSpec {
+    pub rect: WorldRect,
+    pub target_band: SpectrumBandTarget,
+    pub min_threshold: f32,
+    pub max_threshold: Option<f32>,
+    pub sustain_secs: f32,
+    pub stay_open_once_breached: bool,
+    pub label: String,
+}
+
+impl Default for SpectrumGateSpec {
+    fn default() -> Self {
+        Self {
+            rect: WorldRect::default(),
+            target_band: SpectrumBandTarget::TotalEnergy,
+            min_threshold: 0.35,
+            max_threshold: None,
+            sustain_secs: 0.5,
+            stay_open_once_breached: true,
+            label: String::new(),
+        }
+    }
+}
+
+/// Poetic camera zoom-out trigger region revealing towering Berlin background monuments.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(default)]
+pub struct VistaZoneSpec {
+    pub trigger_rect: WorldRect,
+    pub zoom_scale: f32,
+}
+
+impl Default for VistaZoneSpec {
+    fn default() -> Self {
+        Self {
+            trigger_rect: WorldRect::default(),
+            zoom_scale: 0.65,
+        }
+    }
+}
+
+/// Enemy AI patrol/hover behavior preset for 2.5D side-scrolling encounters.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+pub enum EnemyBehaviorSpec {
+    #[default]
+    Stationary,
+    Patrol { min_x: f32, max_x: f32 },
+    HoverSine { amp_y: f32, freq_hz: f32 },
+    GuardLedge,
+    BossArena,
 }
 
 /// Visual environment biome preset for rendering backdrops, lighting, and props.
@@ -369,6 +624,8 @@ pub struct EnemySpawnSpec {
     pub speed_mult: f32,
     #[serde(default)]
     pub custom_tag: Option<String>,
+    #[serde(default)]
+    pub behavior: EnemyBehaviorSpec,
 }
 
 impl EnemySpawnSpec {
@@ -384,6 +641,7 @@ impl EnemySpawnSpec {
             damage_mult: 1.0,
             speed_mult: 1.0,
             custom_tag: None,
+            behavior: EnemyBehaviorSpec::Stationary,
         }
     }
 }
@@ -392,6 +650,8 @@ impl EnemySpawnSpec {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct WaveDefinition {
     pub enemies: Vec<EnemySpawnSpec>,
+    #[serde(default)]
+    pub trigger_bounds: Option<WorldRect>,
 }
 
 /// Solid cover obstacle placement in arena world coordinates.
@@ -490,6 +750,28 @@ pub struct LevelDefinition {
     pub dialogue: Vec<OwnedDialogueBeat>,
     #[serde(default)]
     pub reward: StageReward,
+    #[serde(default)]
+    pub perspective: StagePerspective,
+    #[serde(default)]
+    pub camera_bounds: Option<WorldRect>,
+    #[serde(default = "default_gravity")]
+    pub gravity: f32,
+    #[serde(default)]
+    pub parallax_theme: ParallaxTheme,
+    #[serde(default = "default_channel_mask")]
+    pub initial_channel_mask: u8,
+    #[serde(default)]
+    pub platforms: Vec<PlatformSpec>,
+    #[serde(default)]
+    pub ladders: Vec<LadderSpec>,
+    #[serde(default)]
+    pub beat_platforms: Vec<BeatPlatformSpec>,
+    #[serde(default)]
+    pub pad_zones: Vec<PadZoneSpec>,
+    #[serde(default)]
+    pub spectrum_gates: Vec<SpectrumGateSpec>,
+    #[serde(default)]
+    pub vista_zones: Vec<VistaZoneSpec>,
 }
 
 fn check_finite_vec2(label: &str, v: [f32; 2]) -> Result<(), String> {
@@ -508,6 +790,33 @@ fn check_opt_nonneg(label: &str, v: Option<f32>) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_world_rect(label: &str, r: &WorldRect, max_span: f32) -> Result<(), String> {
+    if !r.min[0].is_finite()
+        || !r.min[1].is_finite()
+        || !r.max[0].is_finite()
+        || !r.max[1].is_finite()
+    {
+        return Err(format!(
+            "{label} has non-finite coordinates: min={:?}, max={:?}",
+            r.min, r.max
+        ));
+    }
+    if r.min[0] >= r.max[0] || r.min[1] >= r.max[1] {
+        return Err(format!(
+            "{label} must have min < max on both axes, got min={:?}, max={:?}",
+            r.min, r.max
+        ));
+    }
+    let span_x = r.max[0] - r.min[0];
+    let span_y = r.max[1] - r.min[1];
+    if span_x > max_span || span_y > max_span {
+        return Err(format!(
+            "{label} span ({span_x:.2} x {span_y:.2}) exceeds max {max_span:.1} m"
+        ));
+    }
+    Ok(())
+}
+
 impl LevelDefinition {
     /// Validates all numeric bounds, coordinates, and wave overrides for this level definition.
     pub fn validate(&self) -> Result<(), String> {
@@ -519,15 +828,43 @@ impl LevelDefinition {
         if !self.bpm.is_finite() || !(40.0..=240.0).contains(&self.bpm) {
             return Err(format!("bpm must be finite and within 40.0..=240.0, got {}", self.bpm));
         }
-        if !self.rain_level.is_finite() || !(0.0..=1.0).contains(&self.rain_level) {
+            if !self.rain_level.is_finite() || !(0.0..=1.0).contains(&self.rain_level) {
             return Err(format!(
                 "rain_level must be finite and within 0.0..=1.0, got {}",
                 self.rain_level
             ));
         }
+        if !self.gravity.is_finite() || !(1.0..=120.0).contains(&self.gravity) {
+            return Err(format!(
+                "gravity must be finite and within 1.0..=120.0, got {}",
+                self.gravity
+            ));
+        }
+        if let Some(bounds) = self.camera_bounds {
+            validate_world_rect("camera_bounds", &bounds, 400.0)?;
+        }
         check_finite_vec2("entry_point", self.entry_point)?;
         if let Some(exit) = self.exit_point {
             check_finite_vec2("exit_point", exit)?;
+        }
+        let bound_min = [-self.arena_half_size[0] - 2.0, -self.arena_half_size[1] - 2.0];
+        let bound_max = [self.arena_half_size[0] + 2.0, self.arena_half_size[1] + 2.0];
+        let check_point_in_bounds = |label: &str, pt: [f32; 2]| -> Result<(), String> {
+            if pt[0] < bound_min[0]
+                || pt[0] > bound_max[0]
+                || pt[1] < bound_min[1]
+                || pt[1] > bound_max[1]
+            {
+                return Err(format!(
+                    "{label} ({:.2}, {:.2}) lies outside arena bounds ({:.2}..={:.2}, {:.2}..={:.2})",
+                    pt[0], pt[1], bound_min[0], bound_max[0], bound_min[1], bound_max[1]
+                ));
+            }
+            Ok(())
+        };
+        check_point_in_bounds("entry_point", self.entry_point)?;
+        if let Some(exit) = self.exit_point {
+            check_point_in_bounds("exit_point", exit)?;
         }
         if let Some(markers) = self.studio_markers {
             check_finite_vec2("studio_markers.workbench_pos", markers.workbench_pos)?;
@@ -580,6 +917,9 @@ impl LevelDefinition {
             check_finite_vec2(&format!("pickups[{idx}].pos"), pk.pos)?;
         }
         for (w_idx, wave) in self.waves.iter().enumerate() {
+            if let Some(bounds) = wave.trigger_bounds {
+                validate_world_rect(&format!("waves[{w_idx}].trigger_bounds"), &bounds, 400.0)?;
+            }
             for (e_idx, enemy) in wave.enemies.iter().enumerate() {
                 let prefix = format!("waves[{w_idx}].enemies[{e_idx}]");
                 check_finite_vec2(&format!("{prefix}.pos"), enemy.pos)?;
@@ -602,6 +942,123 @@ impl LevelDefinition {
                         enemy.speed_mult
                     ));
                 }
+                match enemy.behavior {
+                    EnemyBehaviorSpec::Patrol { min_x, max_x } => {
+                        if !min_x.is_finite() || !max_x.is_finite() || min_x > max_x {
+                            return Err(format!(
+                                "{prefix}.behavior Patrol must have finite min_x <= max_x, got {min_x}..={max_x}"
+                            ));
+                        }
+                    }
+                    EnemyBehaviorSpec::HoverSine { amp_y, freq_hz } => {
+                        if !amp_y.is_finite()
+                            || amp_y < 0.0
+                            || !freq_hz.is_finite()
+                            || freq_hz < 0.0
+                        {
+                            return Err(format!(
+                                "{prefix}.behavior HoverSine must have finite non-negative amp_y/freq_hz"
+                            ));
+                        }
+                    }
+                    EnemyBehaviorSpec::Stationary
+                    | EnemyBehaviorSpec::GuardLedge
+                    | EnemyBehaviorSpec::BossArena => {}
+                }
+            }
+        }
+        for (idx, plat) in self.platforms.iter().enumerate() {
+            validate_world_rect(&format!("platforms[{idx}].rect"), &plat.rect, 400.0)?;
+            if !plat.depth_z.is_finite() {
+                return Err(format!(
+                    "platforms[{idx}].depth_z must be finite, got {}",
+                    plat.depth_z
+                ));
+            }
+            check_finite_vec2(&format!("platforms[{idx}].end_offset"), plat.end_offset)?;
+        }
+        for (idx, lad) in self.ladders.iter().enumerate() {
+            if !lad.x.is_finite()
+                || !lad.y_min.is_finite()
+                || !lad.y_max.is_finite()
+                || !lad.width.is_finite()
+            {
+                return Err(format!("ladders[{idx}] has non-finite values"));
+            }
+            if lad.y_min >= lad.y_max {
+                return Err(format!(
+                    "ladders[{idx}] must have y_min < y_max, got {}..={}",
+                    lad.y_min, lad.y_max
+                ));
+            }
+            if lad.width <= 0.1 {
+                return Err(format!(
+                    "ladders[{idx}].width must be > 0.1, got {}",
+                    lad.width
+                ));
+            }
+        }
+        for (idx, bp) in self.beat_platforms.iter().enumerate() {
+            validate_world_rect(&format!("beat_platforms[{idx}].rect"), &bp.rect, 400.0)?;
+            if bp.active_beats_mask == 0 {
+                return Err(format!(
+                    "beat_platforms[{idx}].active_beats_mask must be non-zero"
+                ));
+            }
+            if !bp.piston_lift.is_finite() {
+                return Err(format!(
+                    "beat_platforms[{idx}].piston_lift must be finite, got {}",
+                    bp.piston_lift
+                ));
+            }
+        }
+        for (idx, pz) in self.pad_zones.iter().enumerate() {
+            validate_world_rect(&format!("pad_zones[{idx}].rect"), &pz.rect, 400.0)?;
+            if !pz.lift_force.is_finite() {
+                return Err(format!(
+                    "pad_zones[{idx}].lift_force must be finite, got {}",
+                    pz.lift_force
+                ));
+            }
+            if !pz.min_cutoff_hz.is_finite() || pz.min_cutoff_hz < 0.0 {
+                return Err(format!(
+                    "pad_zones[{idx}].min_cutoff_hz must be finite and >= 0.0, got {}",
+                    pz.min_cutoff_hz
+                ));
+            }
+        }
+        for (idx, sg) in self.spectrum_gates.iter().enumerate() {
+            validate_world_rect(&format!("spectrum_gates[{idx}].rect"), &sg.rect, 400.0)?;
+            if !sg.min_threshold.is_finite() || !(0.0..=1.5).contains(&sg.min_threshold) {
+                return Err(format!(
+                    "spectrum_gates[{idx}].min_threshold must be within 0.0..=1.5, got {}",
+                    sg.min_threshold
+                ));
+            }
+            if let Some(max_t) = sg.max_threshold {
+                if !max_t.is_finite()
+                    || !(0.0..=1.5).contains(&max_t)
+                    || max_t < sg.min_threshold
+                {
+                    return Err(format!(
+                        "spectrum_gates[{idx}].max_threshold must be finite within min_threshold..=1.5, got {max_t}"
+                    ));
+                }
+            }
+            if !sg.sustain_secs.is_finite() || sg.sustain_secs < 0.0 {
+                return Err(format!(
+                    "spectrum_gates[{idx}].sustain_secs must be finite and >= 0.0, got {}",
+                    sg.sustain_secs
+                ));
+            }
+        }
+        for (idx, vz) in self.vista_zones.iter().enumerate() {
+            validate_world_rect(&format!("vista_zones[{idx}].trigger_rect"), &vz.trigger_rect, 400.0)?;
+            if !vz.zoom_scale.is_finite() || !(0.35..=1.5).contains(&vz.zoom_scale) {
+                return Err(format!(
+                    "vista_zones[{idx}].zoom_scale must be finite within 0.35..=1.5, got {}",
+                    vz.zoom_scale
+                ));
             }
         }
         Ok(())
@@ -645,6 +1102,8 @@ impl LevelDefinition {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct CampaignManifest {
     pub studio_file: String,
+    #[serde(default)]
+    pub anechoic_file: Option<String>,
     pub stage_files: Vec<String>,
     pub b_side_file: String,
 }
@@ -666,8 +1125,11 @@ impl CampaignManifest {
 
     /// Returns every level filename referenced by the manifest.
     pub fn all_files(&self) -> Vec<String> {
-        let mut out = Vec::with_capacity(self.stage_files.len() + 2);
+        let mut out = Vec::with_capacity(self.stage_files.len() + 3);
         out.push(self.studio_file.clone());
+        if let Some(ref anechoic) = self.anechoic_file {
+            out.push(anechoic.clone());
+        }
         out.extend(self.stage_files.iter().cloned());
         out.push(self.b_side_file.clone());
         out
@@ -716,6 +1178,7 @@ impl LevelRegistry {
     fn embedded_level_str(filename: &str) -> Option<&'static str> {
         match filename {
             "studio_act1.level.ron" => Some(EMBEDDED_STUDIO_RON),
+            "anechoic_chamber.level.ron" => Some(EMBEDDED_ANECHOIC_RON),
             "stage_01_spaeti_rain.level.ron" => Some(EMBEDDED_STAGE_01_RON),
             "stage_02_back_alley.level.ron" => Some(EMBEDDED_STAGE_02_RON),
             "stage_03_altbau_hinterhof.level.ron" => Some(EMBEDDED_STAGE_03_RON),

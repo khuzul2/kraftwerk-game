@@ -273,4 +273,9 @@ pub enum DspMessage {
         active: bool,
         rain_level: f32,
     },
+    SetChannelActive {
+        channel: u8,
+        active: bool,
+    },
+    SetChannelMask(u8),
 }

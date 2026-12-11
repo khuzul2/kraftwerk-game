@@ -674,6 +674,7 @@ struct SlotState {
     smoothed_lfo_depth: f32,
     smoothed_delay_time_ms: f32,
     smoothed_delay_feedback: f32,
+    smoothed_poly_gain: f32,
     lfo_phase: f32,
     last_note_hz: f32,
     voices: [Voice; VOICES_PER_SLOT],
@@ -709,6 +710,7 @@ impl SlotState {
             smoothed_lfo_depth: params.lfo_depth,
             smoothed_delay_time_ms: params.delay_time_ms,
             smoothed_delay_feedback: params.delay_feedback,
+            smoothed_poly_gain: 0.56,
             params,
             lfo_phase: 0.0,
             last_note_hz: 110.0,
@@ -1444,7 +1446,7 @@ impl AmbienceEngine {
     }
 
     #[inline]
-    fn process_sample(&mut self, sample_rate: f32, inv_sr: f32) -> (f32, f32) {
+    fn process_sample(&mut self, sample_rate: f32, inv_sr: f32) -> (f32, f32, f32, f32) {
         let tgt_env = if self.active { 1.0 } else { 0.0 };
         let env_coeff = 1.0 - (-1.0 / (0.140 * sample_rate)).exp();
         self.smoothed_env = flush_denormal(self.smoothed_env + (tgt_env - self.smoothed_env) * env_coeff);
@@ -1452,7 +1454,7 @@ impl AmbienceEngine {
             flush_denormal(self.smoothed_rain + (self.target_rain_level - self.smoothed_rain) * env_coeff);
 
         if self.smoothed_env < 1e-4 {
-            return (0.0, 0.0);
+            return (0.0, 0.0, 0.0, 0.0);
         }
 
         // 1. Berlin street rain (filtered stereo pink/brown noise)
@@ -1487,11 +1489,14 @@ impl AmbienceEngine {
         let lp_fc = 320.0 + 180.0 * breath;
         let lp_alpha = (1.0 - (-TAU * lp_fc * inv_sr).exp()).clamp(0.002, 0.4);
         self.pad_lp = flush_denormal(self.pad_lp + lp_alpha * (pad_raw - self.pad_lp));
-        let pad_out = self.pad_lp * 0.048 * breath;
+        let pad_out = self.pad_lp * 0.048 * breath * self.smoothed_env;
 
-        let out_l = (rain_l + pad_out) * self.smoothed_env;
-        let out_r = (rain_r + pad_out) * self.smoothed_env;
-        (flush_denormal(out_l), flush_denormal(out_r))
+        (
+            flush_denormal(rain_l * self.smoothed_env),
+            flush_denormal(rain_r * self.smoothed_env),
+            flush_denormal(pad_out),
+            flush_denormal(pad_out),
+        )
     }
 }
 
@@ -1619,6 +1624,7 @@ pub struct SynthEngineCore {
     inv_sr: f32,
     slide_coeff: f32,
     smooth_coeff: f32,
+    channel_smooth_coeff: f32,
     muffle_smooth_coeff: f32,
     slots: [SlotState; NUM_SLOTS],
     backing: BackingEngine,
@@ -1626,6 +1632,10 @@ pub struct SynthEngineCore {
     ambience: AmbienceEngine,
     sfx_pool: [SfxVoice; MAX_SFX_VOICES],
     sfx_cursor: usize,
+
+    // Live 1-8 Channel Stems (15 ms click-free crossfade; Stems 5-8 reserved)
+    target_channel_gain: [f32; 8],
+    smoothed_channel_gain: [f32; 8],
 
     // 4 independent smoothed volume buses + Pause Muffle + perceptual EQ/limiter
     target_master_vol: f32,
@@ -1667,6 +1677,7 @@ pub struct SynthEngineCore {
     mid_energy_env: f32,
     high_energy_env: f32,
     rms_accum: f32,
+    channel_sq_accum: [f32; 4],
     peak_transient_env: f32,
     latest_fft_bins: [f32; FFT_BINS],
 }
@@ -1685,6 +1696,7 @@ impl SynthEngineCore {
         let inv_sr = 1.0 / sr;
         let slide_coeff = 1.0 - (-1.0 / (0.055 * sr)).exp();
         let smooth_coeff = 1.0 - (-1.0 / (0.005 * sr)).exp();
+        let channel_smooth_coeff = 1.0 - (-1.0 / (0.015 * sr)).exp();
         let muffle_smooth_coeff = 1.0 - (-1.0 / (0.025 * sr)).exp();
 
         let mut planner = FftPlanner::<f32>::new();
@@ -1705,6 +1717,7 @@ impl SynthEngineCore {
             inv_sr,
             slide_coeff,
             smooth_coeff,
+            channel_smooth_coeff,
             muffle_smooth_coeff,
             slots,
             backing: BackingEngine::new(),
@@ -1712,6 +1725,8 @@ impl SynthEngineCore {
             ambience: AmbienceEngine::new(),
             sfx_pool,
             sfx_cursor: 0,
+            target_channel_gain: [1.0; 8],
+            smoothed_channel_gain: [1.0; 8],
             target_master_vol: 0.85,
             smoothed_master_vol: 0.85,
             target_synth_vol: 1.0,
@@ -1744,6 +1759,7 @@ impl SynthEngineCore {
             mid_energy_env: 0.0,
             high_energy_env: 0.0,
             rms_accum: 0.0,
+            channel_sq_accum: [0.0; 4],
             peak_transient_env: 0.0,
             latest_fft_bins: [0.0; FFT_BINS],
         }
@@ -1877,6 +1893,16 @@ impl SynthEngineCore {
                 self.ambience.active = active;
                 self.ambience.target_rain_level = finite_clamp(rain_level, 0.0, 1.0, 0.45);
             }
+            DspMessage::SetChannelActive { channel, active } => {
+                if let Some(tgt) = self.target_channel_gain.get_mut(channel as usize) {
+                    *tgt = if active { 1.0 } else { 0.0 };
+                }
+            }
+            DspMessage::SetChannelMask(mask) => {
+                for (ch, tgt) in self.target_channel_gain.iter_mut().enumerate() {
+                    *tgt = if ((mask >> ch) & 1) != 0 { 1.0 } else { 0.0 };
+                }
+            }
         }
     }
 
@@ -1910,6 +1936,13 @@ impl SynthEngineCore {
         let rms_level = (self.rms_accum / FFT_SIZE as f32).sqrt().clamp(0.0, 1.0);
         self.rms_accum = 0.0;
 
+        let inv_fft_n = 1.0 / FFT_SIZE as f32;
+        let mut channel_rms = [0.0_f32; 4];
+        for (i, dst) in channel_rms.iter_mut().enumerate() {
+            *dst = (self.channel_sq_accum[i] * inv_fft_n).sqrt().clamp(0.0, 1.0);
+            self.channel_sq_accum[i] = 0.0;
+        }
+
         let mut ordered_wave = [0.0_f32; WAVEFORM_SAMPLES];
         for (i, dst) in ordered_wave.iter_mut().enumerate() {
             let idx = (self.waveform_write_pos + i) % WAVEFORM_SAMPLES;
@@ -1930,6 +1963,9 @@ impl SynthEngineCore {
                 self.slots[2].env_follower.clamp(0.0, 1.0),
                 self.slots[3].env_follower.clamp(0.0, 1.0),
             ],
+            beat_energy: channel_rms[3],
+            pad_energy: channel_rms[2],
+            channel_rms,
         };
         telemetry_in.write(telemetry);
     }
@@ -1990,14 +2026,39 @@ impl SynthEngineCore {
                         * self.muffle_smooth_coeff,
             );
 
-            let (back_l, back_r, kick_sc) = self.backing.process_sample(self.sample_rate, self.inv_sr);
-            let (drum_l, drum_r, drum_sc) = self.drum_rack.process_sample(self.sample_rate, self.inv_sr);
-            let (amb_l, amb_r) = self.ambience.process_sample(self.sample_rate, self.inv_sr);
+            for i in 0..8 {
+                self.smoothed_channel_gain[i] = flush_denormal(
+                    self.smoothed_channel_gain[i]
+                        + (self.target_channel_gain[i] - self.smoothed_channel_gain[i])
+                            * self.channel_smooth_coeff,
+                );
+            }
+            let g_lead = self.smoothed_channel_gain[0];
+            let g_bass = self.smoothed_channel_gain[1];
+            let g_pads = self.smoothed_channel_gain[2];
+            let g_beat = self.smoothed_channel_gain[3];
+
+            // Oscillators/drums/backing keep advancing continuously while muted for click-free re-entry
+            let (raw_back_l, raw_back_r, kick_sc) =
+                self.backing.process_sample(self.sample_rate, self.inv_sr);
+            let (raw_drum_l, raw_drum_r, drum_sc) =
+                self.drum_rack.process_sample(self.sample_rate, self.inv_sr);
+            let (rain_l, rain_r, raw_amb_pad_l, raw_amb_pad_r) =
+                self.ambience.process_sample(self.sample_rate, self.inv_sr);
+
+            let back_l = raw_back_l * g_bass;
+            let back_r = raw_back_r * g_bass;
+            let drum_l = raw_drum_l * g_beat;
+            let drum_r = raw_drum_r * g_beat;
+            let amb_pad_l = raw_amb_pad_l * g_pads;
+            let amb_pad_r = raw_amb_pad_r * g_pads;
+            let amb_l = rain_l + amb_pad_l;
+            let amb_r = rain_r + amb_pad_r;
 
             self.sidechain_env = flush_denormal(
                 (self.sidechain_env * sc_decay)
-                    .max(kick_sc * 0.75)
-                    .max(drum_sc * 0.75),
+                    .max(kick_sc * g_bass * 0.75)
+                    .max(drum_sc * g_beat * 0.75),
             );
             let pad_duck = 1.0 - 0.32 * self.sidechain_env;
 
@@ -2041,6 +2102,7 @@ impl SynthEngineCore {
 
             let mut synth_l = 0.0_f32;
             let mut synth_r = 0.0_f32;
+            let mut slot_out_mono = [0.0_f32; NUM_SLOTS];
 
             for slot_idx in 0..NUM_SLOTS {
                 let slot = &mut self.slots[slot_idx];
@@ -2123,9 +2185,13 @@ impl SynthEngineCore {
                         slot_r += vr;
                     }
                 }
-                let poly_gain = 0.56 / (1.0 + 0.35 * active_count.saturating_sub(1) as f32);
-                slot_l *= poly_gain;
-                slot_r *= poly_gain;
+                let target_poly_gain = 0.56 / (1.0 + 0.35 * active_count.saturating_sub(1) as f32);
+                slot.smoothed_poly_gain = flush_denormal(
+                    slot.smoothed_poly_gain
+                        + (target_poly_gain - slot.smoothed_poly_gain) * self.channel_smooth_coeff,
+                );
+                slot_l *= slot.smoothed_poly_gain;
+                slot_r *= slot.smoothed_poly_gain;
 
                 let fx_ctx = SlotFxCtx {
                     smoothed_drive_db: slot.smoothed_drive_db,
@@ -2137,19 +2203,40 @@ impl SynthEngineCore {
                 };
                 let (fx_l, fx_r) = slot.fx.process_stereo(slot_l, slot_r, &slot.params, &fx_ctx);
 
-                // PadTexture (slot 2) ducks cleanly under kick/percussion transients
+                // PadTexture (slot 2) ducks cleanly under kick/percussion transients;
+                // apply post-FX channel stem gain so delay/filter tails crossfade cleanly.
                 let duck = if slot_idx == 2 { pad_duck } else { 1.0 };
-                let out_l = fx_l * duck;
-                let out_r = fx_r * duck;
+                let ch_gain = match slot_idx {
+                    0 => g_bass,
+                    1 => g_lead,
+                    2 => g_pads,
+                    _ => g_beat,
+                };
+                let out_l = fx_l * duck * ch_gain;
+                let out_r = fx_r * duck * ch_gain;
 
                 let slot_peak = (out_l.abs() + out_r.abs()) * 0.5;
                 slot.env_follower = flush_denormal(
                     (slot.env_follower * env_decay).max((slot_peak * self.smoothed_synth_vol).min(1.0)),
                 );
 
+                slot_out_mono[slot_idx] = 0.5 * (out_l + out_r);
                 synth_l += out_l;
                 synth_r += out_r;
             }
+
+            // Per-channel RMS energy accumulation (Lead, Bass, Pads, Beat) — zero allocation
+            let lead_m = slot_out_mono[1] * self.smoothed_synth_vol;
+            let bass_m = slot_out_mono[0] * self.smoothed_synth_vol
+                + 0.5 * (back_l + back_r) * self.smoothed_music_vol;
+            let pads_m = slot_out_mono[2] * self.smoothed_synth_vol
+                + 0.5 * (amb_pad_l + amb_pad_r) * self.smoothed_music_vol;
+            let beat_m = slot_out_mono[3] * self.smoothed_synth_vol
+                + 0.5 * (drum_l + drum_r) * self.smoothed_music_vol;
+            self.channel_sq_accum[0] += lead_m * lead_m;
+            self.channel_sq_accum[1] += bass_m * bass_m;
+            self.channel_sq_accum[2] += pads_m * pads_m;
+            self.channel_sq_accum[3] += beat_m * beat_m;
 
             // Procedural SFX pool
             let mut sfx_l = 0.0_f32;

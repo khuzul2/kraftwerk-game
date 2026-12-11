@@ -3,35 +3,32 @@
     zone_id: Stage4BoilerMidBoss,
     stage_number: Some(4),
     display_name: "STAGE 4 · BOILER MID-BOSS",
-    subtitle: "Mid-Boss: The Radiator Warden — Break its two-phase Altbau steam pressure rig.",
+    subtitle: "Vertical Boiler Foundry Arena vs. The Radiator Warden. Ride Kick Pistons & Thermal Updrafts.",
     biome: BoilerCourtyard,
     bpm: 130.0,
     root_midi: 55,
     scale: Aeolian,
     rain_level: 0.0,
-    arena_half_size: (13.5, 9.5),
-    entry_point: (-8.5, 0.0),
+    arena_half_size: (18.0, 20.0),
+    entry_point: (-11.0, 0.0),
     exit_point: None,
     studio_markers: None,
     rail_surge: None,
-    obstacles: [
-        (kind: ConcretePillar, pos: (-3.2, -3.8), radius: 0.95),
-        (kind: ConcretePillar, pos: (-3.2, 3.8), radius: 0.95),
-    ],
+    obstacles: [],
     pylons: [
-        (pos: (0.0, -5.2)),
-        (pos: (0.0, 5.2)),
+        (pos: (-9.0, 0.0)),
+        (pos: (9.0, 0.0)),
     ],
     crates: [
-        (pos: (-5.5, -5.5), hp: 20.0, drop: BatteryHp(28.0)),
-        (pos: (-5.5, 5.5), hp: 20.0, drop: CryoHeatVent),
+        (pos: (-13.0, 4.7), hp: 20.0, drop: BatteryHp(28.0)),
+        (pos: (13.0, 4.7), hp: 20.0, drop: CryoHeatVent),
     ],
     pickups: [],
     waves: [
         (
             enemies: [
-                (kind: RadiatorWardenMidBoss, pos: (5.5, 0.0)),
-                (kind: GroundHum, pos: (3.5, -4.5)),
+                (kind: RadiatorWardenMidBoss, pos: (5.5, 0.0), behavior: BossArena),
+                (kind: GroundHum, pos: (-2.5, 0.0), behavior: Patrol(min_x: -10.0, max_x: 10.0)),
             ],
         ),
     ],
@@ -44,7 +41,7 @@
         ),
         (
             speaker: "AOI",
-            text: "The whole boiler room is resonating at 49 Hz. Ride the off-beats and vent Voice Heat on parries.",
+            text: "The boiler stack is screaming at 49 Hz. Climb the catwalks, ride the steam updrafts, and vent Voice Heat on parries.",
         ),
     ],
     reward: (
@@ -54,4 +51,31 @@
         unlock_palette: None,
         unlocks_b_side: true,
     ),
+    perspective: SideScroll25D,
+    camera_bounds: Some((min: (-12.0, 1.0), max: (12.0, 14.0))),
+    gravity: 34.0,
+    parallax_theme: BoilerFoundry,
+    initial_channel_mask: 15,
+    platforms: [
+        (rect: (min: (-16.0, -2.0), max: (16.0, 0.0)), kind: SolidBlock, depth_z: 1.2, end_offset: (0.0, 0.0), cycle_bars: 2),
+        (rect: (min: (-15.0, 4.2), max: (-7.0, 4.7)), kind: OneWayLedge, depth_z: 0.7, end_offset: (0.0, 0.0), cycle_bars: 2),
+        (rect: (min: (7.0, 4.2), max: (15.0, 4.7)), kind: OneWayLedge, depth_z: 0.7, end_offset: (0.0, 0.0), cycle_bars: 2),
+        (rect: (min: (-6.0, 8.6), max: (6.0, 9.1)), kind: OneWayLedge, depth_z: 0.8, end_offset: (0.0, 0.0), cycle_bars: 2),
+    ],
+    ladders: [
+        (x: -13.5, y_min: 0.0, y_max: 4.7, width: 0.9),
+        (x: 13.5, y_min: 0.0, y_max: 4.7, width: 0.9),
+    ],
+    beat_platforms: [
+        (rect: (min: (-6.5, 0.0), max: (-4.5, 0.5)), kind: KickPiston, active_beats_mask: 15, subdivision: Quarter, piston_lift: 2.5, one_way: false),
+        (rect: (min: (4.5, 0.0), max: (6.5, 0.5)), kind: KickPiston, active_beats_mask: 15, subdivision: Quarter, piston_lift: 2.5, one_way: false),
+    ],
+    pad_zones: [
+        (rect: (min: (-10.5, 4.7), max: (-7.5, 10.5)), kind: ThermalUpdraft, lift_force: 19.0, min_cutoff_hz: 0.0),
+        (rect: (min: (7.5, 4.7), max: (10.5, 10.5)), kind: ThermalUpdraft, lift_force: 19.0, min_cutoff_hz: 0.0),
+    ],
+    spectrum_gates: [],
+    vista_zones: [
+        (trigger_rect: (min: (-14.0, -1.0), max: (14.0, 17.0)), zoom_scale: 0.72),
+    ],
 )

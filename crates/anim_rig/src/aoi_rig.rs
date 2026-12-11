@@ -306,12 +306,28 @@ impl AoiRigState {
                 AoiAnimState::LeadSlash => 1.0 / SLASH_CYCLE_SECS,
                 AoiAnimState::SubSlam => 1.0 / SLAM_CYCLE_SECS,
                 AoiAnimState::PadCast => 1.0 / PAD_CYCLE_SECS,
-                AoiAnimState::PercParry => 1.0 / PARRY_CYCLE_SECS,
+                AoiAnimState::PercParry | AoiAnimState::BassGuard => 1.0 / PARRY_CYCLE_SECS,
                 AoiAnimState::HitRecoil => 1.0 / RECOIL_CYCLE_SECS,
+                AoiAnimState::JumpAscend => 1.0 / 0.36,
+                AoiAnimState::DoubleJumpSpin => 1.0 / 0.34,
+                AoiAnimState::FallDescend => 1.0 / 0.60,
+                AoiAnimState::WallSlide => 1.0 / 0.56,
+                AoiAnimState::LedgeHang => 1.0 / 0.72,
+                AoiAnimState::LedgeVault => 1.0 / 0.24,
+                AoiAnimState::LadderClimb => 1.0 / 0.44,
+                AoiAnimState::AirDash => 1.0 / DASH_CYCLE_SECS,
+                AoiAnimState::BassSlam => 1.0 / SLAM_CYCLE_SECS,
             };
             self.cycle_phase = if matches!(
                 anim_state,
-                AoiAnimState::Idle | AoiAnimState::Run | AoiAnimState::PadCast
+                AoiAnimState::Idle
+                    | AoiAnimState::Run
+                    | AoiAnimState::PadCast
+                    | AoiAnimState::FallDescend
+                    | AoiAnimState::WallSlide
+                    | AoiAnimState::LedgeHang
+                    | AoiAnimState::LadderClimb
+                    | AoiAnimState::DoubleJumpSpin
             ) {
                 (self.cycle_phase + safe_dt * cycle_rate).rem_euclid(1.0)
             } else {
@@ -359,8 +375,15 @@ impl AoiRigState {
         );
         let state_impulse = match anim_state {
             AoiAnimState::TempoDash => Vec2::new(-self.facing_sign * 950.0, -140.0),
+            AoiAnimState::AirDash => Vec2::new(-self.facing_sign * 1350.0, -40.0),
+            AoiAnimState::JumpAscend => Vec2::new(-self.facing_sign * 180.0, 480.0),
+            AoiAnimState::DoubleJumpSpin => Vec2::new(-self.facing_sign * 260.0, 220.0),
+            AoiAnimState::FallDescend => Vec2::new(-self.facing_sign * 140.0, -560.0),
+            AoiAnimState::WallSlide => Vec2::new(self.facing_sign * 90.0, -340.0),
+            AoiAnimState::LedgeVault => Vec2::new(-self.facing_sign * 340.0, 140.0),
+            AoiAnimState::BassGuard => Vec2::new(-self.facing_sign * 160.0, -60.0),
             AoiAnimState::LeadSlash => Vec2::new(-self.facing_sign * 420.0, -80.0),
-            AoiAnimState::SubSlam => {
+            AoiAnimState::SubSlam | AoiAnimState::BassSlam => {
                 if self.cycle_phase < 0.35 {
                     Vec2::new(0.0, -450.0)
                 } else {
@@ -465,12 +488,82 @@ impl AoiRigState {
                 PARRY_CYCLE_SECS,
                 false,
             ),
+            AoiAnimState::BassGuard => (
+                Vec2::ZERO,
+                Vec2::new(1.0, -1.0),
+                AoiExpression::Determined,
+                PARRY_CYCLE_SECS,
+                false,
+            ),
             AoiAnimState::HitRecoil => (
                 Vec2::new(-2.25, 2.25),
                 Vec2::new(1.0, -1.0),
                 AoiExpression::Surprised,
                 RECOIL_CYCLE_SECS,
                 false,
+            ),
+            AoiAnimState::AirDash => (
+                Vec2::new(11.5, -11.5),
+                Vec2::new(1.0, -1.0),
+                AoiExpression::Determined,
+                DASH_CYCLE_SECS,
+                false,
+            ),
+            AoiAnimState::BassSlam => (
+                Vec2::new(0.25, -0.25),
+                Vec2::new(1.0, -1.0),
+                AoiExpression::Determined,
+                SLAM_CYCLE_SECS,
+                false,
+            ),
+            AoiAnimState::JumpAscend => (
+                Vec2::new(3.0, -3.0),
+                Vec2::new(1.0, -1.0),
+                AoiExpression::Determined,
+                0.36,
+                false,
+            ),
+            AoiAnimState::DoubleJumpSpin => (
+                Vec2::new(2.2, -2.2),
+                Vec2::new(1.0, -1.0),
+                AoiExpression::Ecstatic,
+                0.34,
+                true,
+            ),
+            AoiAnimState::FallDescend => (
+                Vec2::new(1.2, -1.2),
+                Vec2::new(1.0, -1.0),
+                AoiExpression::Focused,
+                0.60,
+                true,
+            ),
+            AoiAnimState::WallSlide => (
+                Vec2::ZERO,
+                Vec2::new(1.0, -1.0),
+                AoiExpression::Focused,
+                0.56,
+                true,
+            ),
+            AoiAnimState::LedgeHang => (
+                Vec2::ZERO,
+                Vec2::new(1.0, -1.0),
+                AoiExpression::Focused,
+                0.72,
+                true,
+            ),
+            AoiAnimState::LedgeVault => (
+                Vec2::new(2.8, -2.8),
+                Vec2::new(1.0, -1.0),
+                AoiExpression::Determined,
+                0.24,
+                false,
+            ),
+            AoiAnimState::LadderClimb => (
+                Vec2::ZERO,
+                Vec2::new(1.0, -1.0),
+                AoiExpression::Focused,
+                0.44,
+                true,
             ),
         };
 
@@ -551,6 +644,18 @@ impl AoiRigState {
                     4.0 * f,
                 )
             }
+            AoiAnimState::AirDash => {
+                let recover = smoothstep(0.78, 1.0, p);
+                squash_scale = Vec2::new(1.22, 0.82);
+                dash_afterimage_alpha = (0.85 * (1.0 - recover)).clamp(0.22, 0.85);
+                weapon_arc_hint = 0.85;
+                (
+                    Vec2::new(-6.0 * f, -52.0),
+                    (1.16 * (1.0 - 0.25 * recover)) * f,
+                    0.22 * f,
+                    3.0 * f,
+                )
+            }
             AoiAnimState::LeadSlash => {
                 let lunge = if p < 0.18 {
                     -(p / 0.18) * 0.25
@@ -580,6 +685,23 @@ impl AoiRigState {
                     3.0 * f,
                 )
             }
+            AoiAnimState::BassSlam => {
+                let impact_t = smoothstep(0.32, 0.52, p);
+                let pelvis_y = -46.0 * (1.0 - impact_t) + (-24.0) * impact_t;
+                if impact_t > 0.75 {
+                    squash_scale = Vec2::new(1.20, 0.82);
+                    weapon_arc_hint = 1.0;
+                } else {
+                    squash_scale = Vec2::new(0.90, 1.12);
+                    weapon_arc_hint = 0.65;
+                }
+                (
+                    Vec2::new(-4.0 * f * impact_t, pelvis_y),
+                    (0.84 * (1.0 - impact_t) + 1.28 * impact_t) * f,
+                    (0.28 * (1.0 - impact_t) + 0.22 * impact_t) * f,
+                    2.5 * f,
+                )
+            }
             AoiAnimState::PadCast => {
                 let breath = (p * TAU).sin() * 1.5;
                 weapon_arc_hint = 0.55 + 0.45 * (p * TAU).sin();
@@ -598,6 +720,17 @@ impl AoiRigState {
                 weapon_arc_hint = if snap > 0.5 { 0.9 } else { 0.4 };
                 (Vec2::new(-2.0 * f + recoil_x, -55.0), 0.08 * f, 0.04 * f, 1.5 * f)
             }
+            AoiAnimState::BassGuard => {
+                let brace = (p * TAU).sin() * 1.0;
+                squash_scale = Vec2::new(1.04, 0.96);
+                weapon_arc_hint = 1.0;
+                (
+                    Vec2::new(-3.0 * f, -51.0 + brace * 0.5),
+                    0.06 * f,
+                    0.02 * f,
+                    3.0 * f,
+                )
+            }
             AoiAnimState::HitRecoil => {
                 let recover = smoothstep(0.65, 1.0, p);
                 let k = 1.0 - 0.35 * recover;
@@ -607,6 +740,69 @@ impl AoiRigState {
                     -0.40 * f * k,
                     -0.32 * f * k,
                     -3.0 * f,
+                )
+            }
+            AoiAnimState::JumpAscend => {
+                let spring = smoothstep(0.0, 0.35, p);
+                squash_scale = Vec2::new(0.94, 1.07);
+                (
+                    Vec2::new(1.5 * f, -58.0 - 2.0 * spring),
+                    0.18 * f,
+                    -0.08 * f,
+                    4.5 * f,
+                )
+            }
+            AoiAnimState::DoubleJumpSpin => {
+                let spin = (p * TAU - 0.35) * f;
+                squash_scale = Vec2::new(0.96, 1.04);
+                weapon_arc_hint = 1.0;
+                dash_afterimage_alpha = 0.52;
+                (Vec2::new(0.0, -54.0), spin, spin * 0.25, 0.0)
+            }
+            AoiAnimState::FallDescend => {
+                let float_bob = (p * TAU).sin() * 1.8;
+                squash_scale = Vec2::new(1.03, 0.97);
+                (
+                    Vec2::new(-1.5 * f, -55.0 + float_bob),
+                    -0.14 * f,
+                    0.06 * f,
+                    1.0 * f,
+                )
+            }
+            AoiAnimState::WallSlide => {
+                let slide_bob = (p * TAU).sin() * 1.2;
+                squash_scale = Vec2::new(0.96, 1.04);
+                (
+                    Vec2::new(-4.5 * f, -52.0 + slide_bob),
+                    -0.18 * f,
+                    0.10 * f,
+                    -2.5 * f,
+                )
+            }
+            AoiAnimState::LedgeHang => {
+                let sway = (p * TAU).sin() * 1.6;
+                squash_scale = Vec2::new(0.95, 1.05);
+                (Vec2::new(-2.0 * f + sway * 0.4, -56.0 + sway), 0.05 * f, -0.14 * f, 0.0)
+            }
+            AoiAnimState::LedgeVault => {
+                let vault_t = smoothstep(0.0, 0.85, p);
+                let pitch = 0.62 * f * (1.0 - 0.35 * vault_t);
+                squash_scale = Vec2::new(1.06, 0.94);
+                (
+                    Vec2::new((-4.0 + 10.0 * vault_t) * f, -48.0 - 6.0 * vault_t),
+                    pitch,
+                    0.12 * f,
+                    3.5 * f,
+                )
+            }
+            AoiAnimState::LadderClimb => {
+                let rung_wave = (p * TAU).sin();
+                squash_scale = Vec2::ONE;
+                (
+                    Vec2::new(0.0, -54.0 + rung_wave.abs() * 2.5),
+                    0.12 * f,
+                    -0.10 * f,
+                    rung_wave * 4.2 * f,
                 )
             }
         };
@@ -647,6 +843,14 @@ impl AoiRigState {
                 let right_hand = torso_top + Vec2::new(-28.0 * f, 5.0);
                 (left_foot, right_foot, left_hand, right_hand, left_hand)
             }
+            AoiAnimState::AirDash => {
+                // Horizontal bullet-streamlined aerial silhouette
+                let left_foot = pelvis + Vec2::new(-34.0 * f, 8.0);
+                let right_foot = pelvis + Vec2::new(-44.0 * f, 2.0);
+                let left_hand = torso_top + Vec2::new(34.0 * f, 1.0);
+                let right_hand = torso_top + Vec2::new(-30.0 * f, 4.0);
+                (left_foot, right_foot, left_hand, right_hand, left_hand)
+            }
             AoiAnimState::LeadSlash => {
                 let lunge = if p < 0.18 {
                     -(p / 0.18) * 0.25
@@ -674,6 +878,16 @@ impl AoiRigState {
                 let right_foot = Vec2::new(-26.0 * f, -2.0);
                 (left_foot, right_foot, left_hand, right_hand, right_hand)
             }
+            AoiAnimState::BassSlam => {
+                // Tight downward meteor dive compressing into crater impact
+                let impact_t = smoothstep(0.32, 0.52, p);
+                let left_foot = Vec2::new((12.0 + 12.0 * impact_t) * f, -22.0 * (1.0 - impact_t) - 2.0);
+                let right_foot = Vec2::new((-12.0 - 14.0 * impact_t) * f, -18.0 * (1.0 - impact_t) - 2.0);
+                let right_hand = Vec2::new(18.0 * f, -16.0 * (1.0 - impact_t));
+                let left_hand =
+                    torso_top + Vec2::new((-14.0 - 10.0 * impact_t) * f, -12.0 * impact_t + 12.0 * (1.0 - impact_t));
+                (left_foot, right_foot, left_hand, right_hand, right_hand)
+            }
             AoiAnimState::PadCast => {
                 let osc = (p * TAU * 2.0).sin() * 4.5;
                 let left_foot = Vec2::new(15.0 * f, -2.0);
@@ -691,6 +905,15 @@ impl AoiRigState {
                 let right_hand = guard_center + Vec2::new(1.5 * f, 2.5);
                 (left_foot, right_foot, left_hand, right_hand, guard_center)
             }
+            AoiAnimState::BassGuard => {
+                // Grounded wide defensive stance projecting forearm/rig behind Bass Barrier
+                let left_foot = Vec2::new(22.0 * f, -2.0);
+                let right_foot = Vec2::new(-22.0 * f, -2.0);
+                let guard_rig = torso_top + Vec2::new(25.0 * f, 3.0);
+                let left_hand = guard_rig + Vec2::new(2.0 * f, -4.0);
+                let right_hand = guard_rig + Vec2::new(-3.0 * f, 5.0);
+                (left_foot, right_foot, left_hand, right_hand, guard_rig)
+            }
             AoiAnimState::HitRecoil => {
                 let left_foot = Vec2::new(14.0 * f, -6.0);
                 let right_foot = Vec2::new(-20.0 * f, -2.0);
@@ -698,6 +921,69 @@ impl AoiRigState {
                 let right_hand = torso_top + Vec2::new(-24.0 * f, -12.0);
                 let emitter = pelvis + Vec2::new(-10.0 * f, 2.0);
                 (left_foot, right_foot, left_hand, right_hand, emitter)
+            }
+            AoiAnimState::JumpAscend => {
+                // Upward tucked lead knee, trailing extended leg, arms lifted forward-up
+                let left_foot = Vec2::new(19.0 * f, -26.0);
+                let right_foot = Vec2::new(-19.0 * f, -2.0);
+                let left_hand = torso_top + Vec2::new(20.0 * f, -18.0);
+                let right_hand = torso_top + Vec2::new(-10.0 * f, -24.0);
+                (left_foot, right_foot, left_hand, right_hand, left_hand)
+            }
+            AoiAnimState::DoubleJumpSpin => {
+                // Compact mid-air tuck/spin rotation synced to phase
+                let spin = (p * TAU - 0.35) * f;
+                let left_foot = pelvis + rotate_vec2(Vec2::new(15.0 * f, 22.0), spin);
+                let right_foot = pelvis + rotate_vec2(Vec2::new(-12.0 * f, 26.0), spin);
+                let left_hand = torso_top + rotate_vec2(Vec2::new(16.0 * f, 4.0), spin);
+                let right_hand = torso_top + rotate_vec2(Vec2::new(-12.0 * f, 8.0), spin);
+                (left_foot, right_foot, left_hand, right_hand, left_hand)
+            }
+            AoiAnimState::FallDescend => {
+                // Buoyant outstretched legs, arms flared wide for air drag / slow-fall glide
+                let flutter = (p * TAU).sin() * 3.0;
+                let left_foot = Vec2::new(15.0 * f, -4.0);
+                let right_foot = Vec2::new(-15.0 * f, -8.0);
+                let left_hand = torso_top + Vec2::new(27.0 * f, -10.0 + flutter);
+                let right_hand = torso_top + Vec2::new(-25.0 * f, -12.0 - flutter);
+                (left_foot, right_foot, left_hand, right_hand, left_hand)
+            }
+            AoiAnimState::WallSlide => {
+                // Back/side braced against wall (-f), one foot planted on wall, upper hand gripping high
+                let left_foot = Vec2::new(10.0 * f, -2.0);
+                let right_foot = Vec2::new(-18.0 * f, -18.0);
+                let left_hand = torso_top + Vec2::new(22.0 * f, -4.0);
+                let right_hand = torso_top + Vec2::new(-16.0 * f, -24.0);
+                (left_foot, right_foot, left_hand, right_hand, left_hand)
+            }
+            AoiAnimState::LedgeHang => {
+                // Both hands reaching straight up catching the ledge top above head, legs dangling/tucked below
+                let sway = (p * TAU).sin() * 2.0;
+                let left_foot = Vec2::new((6.0 + sway) * f, -4.0);
+                let right_foot = Vec2::new((-10.0 + sway * 0.5) * f, -14.0);
+                let left_hand = torso_top + Vec2::new(9.0 * f, -36.0);
+                let right_hand = torso_top + Vec2::new(-6.0 * f, -35.0);
+                (left_foot, right_foot, left_hand, right_hand, left_hand)
+            }
+            AoiAnimState::LedgeVault => {
+                // Athletic forward torso pitch & high knee drive vaulting cleanly over the ledge lip
+                let vault_t = smoothstep(0.0, 0.85, p);
+                let left_foot = Vec2::new((18.0 + 6.0 * vault_t) * f, -26.0 + 8.0 * vault_t);
+                let right_foot = Vec2::new((-24.0 + 10.0 * vault_t) * f, -12.0);
+                let left_hand = torso_top + Vec2::new(18.0 * f, 10.0);
+                let right_hand = pelvis + Vec2::new(-8.0 * f, 4.0);
+                (left_foot, right_foot, left_hand, right_hand, left_hand)
+            }
+            AoiAnimState::LadderClimb => {
+                // Alternating left/right hand & foot rung-climbing cycle driven by vertical phase
+                let osc = (p * TAU).sin();
+                let left_lift = osc.max(0.0) * 14.0;
+                let right_lift = (-osc).max(0.0) * 14.0;
+                let left_foot = Vec2::new(9.0 * f, -8.0 - left_lift);
+                let right_foot = Vec2::new(-9.0 * f, -8.0 - right_lift);
+                let left_hand = torso_top + Vec2::new(11.0 * f, -22.0 - osc * 11.0);
+                let right_hand = torso_top + Vec2::new(-7.0 * f, -22.0 + osc * 11.0);
+                (left_foot, right_foot, left_hand, right_hand, left_hand)
             }
         };
 
@@ -876,7 +1162,17 @@ fn anatomical_elbow_bend(
     state: AoiAnimState,
 ) -> f32 {
     let rel = hand - shoulder;
-    if rel.x * facing_sign < 0.0 && (state == AoiAnimState::HitRecoil || rel.y < 8.0) {
+    if matches!(
+        state,
+        AoiAnimState::LedgeHang | AoiAnimState::LadderClimb | AoiAnimState::JumpAscend
+    ) && rel.y < 0.0
+    {
+        if rel.x * facing_sign >= 0.0 {
+            facing_sign
+        } else {
+            -facing_sign
+        }
+    } else if rel.x * facing_sign < 0.0 && (state == AoiAnimState::HitRecoil || rel.y < 8.0) {
         -facing_sign
     } else {
         facing_sign

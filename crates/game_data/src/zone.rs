@@ -22,6 +22,8 @@ pub struct StageReward {
 pub enum Act1ZoneId {
     /// Safe-House Studio Hub (between every stage for Beat + Synth prep).
     NeukoellnWgStudio,
+    /// Dedicated Soundcheck & Hot-Edit Sandbox Chamber (zero rain, live synth tweaking).
+    AnechoicChamber,
     /// Stage 1 · Hirajoshi · 124 BPM
     Stage1SpaetiRain,
     /// Stage 2 · Hirajoshi · 126 BPM
@@ -68,7 +70,10 @@ impl Act1ZoneId {
             Self::Stage6RelayPerimeter => Some(6),
             Self::Stage7SwitchyardGauntlet => Some(7),
             Self::Stage8SubstationBoss => Some(8),
-            Self::NeukoellnWgStudio | Self::BSideKottiUnderground | Self::Act1Victory => None,
+            Self::NeukoellnWgStudio
+            | Self::AnechoicChamber
+            | Self::BSideKottiUnderground
+            | Self::Act1Victory => None,
         }
     }
 
@@ -76,6 +81,7 @@ impl Act1ZoneId {
     pub const fn next_stage(&self) -> Option<Act1ZoneId> {
         match self {
             Self::NeukoellnWgStudio => Some(Self::Stage1SpaetiRain),
+            Self::AnechoicChamber => None,
             Self::Stage1SpaetiRain => Some(Self::Stage2BackAlley),
             Self::Stage2BackAlley => Some(Self::Stage3AltbauHinterhof),
             Self::Stage3AltbauHinterhof => Some(Self::Stage4BoilerMidBoss),
@@ -88,9 +94,38 @@ impl Act1ZoneId {
         }
     }
 
+    /// Returns `true` for the dedicated Anechoic Soundcheck Sandbox Chamber.
+    pub const fn is_anechoic_chamber(&self) -> bool {
+        matches!(self, Self::AnechoicChamber)
+    }
+
+    /// Returns `true` where live Beat/Synth hot-editing is permitted (Studio & Anechoic Chamber).
+    pub const fn is_studio_or_sandbox(&self) -> bool {
+        matches!(self, Self::NeukoellnWgStudio | Self::AnechoicChamber)
+    }
+
     /// Returns `true` for live combat stages (Stages 1–8 and the Kotti B-Side).
     pub const fn is_combat_stage(&self) -> bool {
-        !matches!(self, Self::NeukoellnWgStudio | Self::Act1Victory)
+        !matches!(
+            self,
+            Self::NeukoellnWgStudio | Self::AnechoicChamber | Self::Act1Victory
+        )
+    }
+
+    /// Canonical ambient sodium-rain intensity (`0.0..=1.0`) for this zone.
+    pub const fn rain_level(&self) -> f32 {
+        match self {
+            Self::Stage1SpaetiRain => 0.75,
+            Self::NeukoellnWgStudio | Self::Stage2BackAlley | Self::Stage3AltbauHinterhof => 0.35,
+            Self::AnechoicChamber
+            | Self::Stage4BoilerMidBoss
+            | Self::Stage5UBahnTunnel
+            | Self::Stage6RelayPerimeter
+            | Self::Stage7SwitchyardGauntlet
+            | Self::Stage8SubstationBoss
+            | Self::BSideKottiUnderground
+            | Self::Act1Victory => 0.0,
+        }
     }
 
     /// Returns the zone's locked BPM, root pitch, and Dark Scale profile.
@@ -101,6 +136,12 @@ impl Act1ZoneId {
                 root_midi: 57, // A3 -> A1 (55 Hz sub)
                 scale: DarkScale::Hirajoshi,
                 label: "Neukölln WG — 4th Floor Studio",
+            },
+            Self::AnechoicChamber => DistrictAudioProfile {
+                bpm: 124.0,
+                root_midi: 40, // E2 (82.4 Hz)
+                scale: DarkScale::Hirajoshi,
+                label: "Anechoic Chamber — Acoustic Calibration Rig",
             },
             Self::Stage1SpaetiRain => DistrictAudioProfile {
                 bpm: 124.0,
@@ -169,6 +210,7 @@ impl Act1ZoneId {
     pub const fn display_name(&self) -> &'static str {
         match self {
             Self::NeukoellnWgStudio => "NEUKÖLLN WG STUDIO",
+            Self::AnechoicChamber => "ANECHOIC CHAMBER",
             Self::Stage1SpaetiRain => "STAGE 1 · SPÄTI RAIN",
             Self::Stage2BackAlley => "STAGE 2 · BACK-ALLEY",
             Self::Stage3AltbauHinterhof => "STAGE 3 · ALTBAU HINTERHOF",
@@ -187,6 +229,9 @@ impl Act1ZoneId {
         match self {
             Self::NeukoellnWgStudio => {
                 "Program your 4-bar Drum Beat & 4 Base Synths against the Soundcheck Dummy."
+            }
+            Self::AnechoicChamber => {
+                "Zero-reflection test rig. Hot-edit channels 1–4, test spectrum meters, and practice THE DROP."
             }
             Self::Stage1SpaetiRain => {
                 "Hermannstraße corner under sodium rain. Clear faulty radiators & CRT glitches."
@@ -225,6 +270,7 @@ impl Act1ZoneId {
     pub const fn intel_enemies(&self) -> &'static str {
         match self {
             Self::NeukoellnWgStudio => "Soundcheck Dummy (Standard / Shielded / Noise-Gate / Hi-Pass)",
+            Self::AnechoicChamber => "Anechoic Target Rig & Spectrum Calibration Meters",
             Self::Stage1SpaetiRain => "Ground Hums, Static Glitches & early Feedback Swarmers",
             Self::Stage2BackAlley => "Ground Hum, Static Glitch, Feedback Swarmer",
             Self::Stage3AltbauHinterhof => {
@@ -246,6 +292,7 @@ impl Act1ZoneId {
     pub const fn intel_reward(&self) -> &'static str {
         match self {
             Self::NeukoellnWgStudio => "Live Soundcheck & Rig Tuning",
+            Self::AnechoicChamber => "Live Hot-Edit Sandbox & Mix Discipline Practice",
             Self::Stage1SpaetiRain => "100 Shards · Osc: Triangle Sub · Drum: Rimshot",
             Self::Stage2BackAlley => "120 Shards · Drum: 808 Cowbell",
             Self::Stage3AltbauHinterhof => "150 Shards · Osc: PWM Square · Drum: 909 Clap",
@@ -329,7 +376,7 @@ impl Act1ZoneId {
                 unlock_palette: None,
                 unlocks_b_side: false,
             },
-            Self::NeukoellnWgStudio | Self::Act1Victory => StageReward {
+            Self::NeukoellnWgStudio | Self::AnechoicChamber | Self::Act1Victory => StageReward {
                 shards: 0,
                 unlock_osc: None,
                 unlock_drum: None,
@@ -350,6 +397,12 @@ impl Act1ZoneId {
                 DialogueBeat {
                     speaker: "AOI",
                     text: "Four base synth slots and a 4-bar drum loop. Dial in the rig before locking into the street.",
+                },
+            ],
+            Self::AnechoicChamber => &[
+                DialogueBeat {
+                    speaker: "ANECHOIC RIG",
+                    text: "Acoustic foam isolated. Hot-edit Stems 1–4, calibrate Spectrum balance, and practice Beat-1 DROP re-entry.",
                 },
             ],
             Self::Stage1SpaetiRain => &[
@@ -597,6 +650,16 @@ pub enum AoiAnimState {
     PadCast,
     PercParry,
     HitRecoil,
+    JumpAscend,
+    DoubleJumpSpin,
+    FallDescend,
+    WallSlide,
+    LedgeHang,
+    LedgeVault,
+    LadderClimb,
+    AirDash,
+    BassGuard,
+    BassSlam,
 }
 
 /// Canonical SVG facial expression overlays for Aoi Takahashi.

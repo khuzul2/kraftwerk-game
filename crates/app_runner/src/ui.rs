@@ -7,13 +7,14 @@ use egui::{
     Align2, Area, Button, Color32, Context, CornerRadius, FontId, Frame, Id, Key, Margin, Order,
     Pos2, Rect, RichText, Sense, Slider, Stroke, StrokeKind, Ui, Vec2 as EguiVec2,
 };
-use engine_core::{RenderSnapshot, UpgradeKind};
+use engine_core::{RenderSnapshot, SpectralMixState, UpgradeKind};
 use game_data::{
-    Act1ZoneId, AoiExpression, AoiPaletteId, BeatGrooveTier, BeatPattern, DarkScale, Difficulty,
-    DrumInstrument, EnemyKind, GameSettings, PatchCartridge, RainDensity, SaveProfile, StageRank,
-    VisualPalette,
+    Act1ZoneId, ActInfo, AoiExpression, AoiPaletteId, BeatGrooveTier, BeatPattern, ChannelId,
+    DarkScale, Difficulty, DrumInstrument, EnemyKind, GameSettings, PatchCartridge, RainDensity,
+    SaveProfile, StageRank, VisualPalette,
 };
 use synth_dsp::{AudioBackendMode, AudioTelemetry};
+use vector_render::StudioHotspotId;
 
 use crate::daw_ui::{draw_studio_daw, pretty_patch_name, DawUiState};
 
@@ -50,6 +51,7 @@ pub enum UiAction {
     ContinueCampaign,
     NewGame,
     LaunchStage(Act1ZoneId),
+    EnterAnechoicChamber,
     ReturnToStudio,
     ReturnToMainMenu,
     ResumeGame,
@@ -57,6 +59,7 @@ pub enum UiAction {
     ShowAct1Victory,
     QuitApp,
     ToggleStudioConsole,
+    ToggleChannel(usize),
     SelectSlot(usize),
     ApplyPatch(usize, Box<PatchCartridge>),
     SetBeatPattern(Box<BeatPattern>),
@@ -83,6 +86,11 @@ pub struct UiState {
     pub settings_tab: SettingsTab,
     pub stage_select_open: bool,
     pub workbench_open: bool,
+    pub studio_corkboard_open: bool,
+    pub studio_spectrum_monitor_open: bool,
+    pub hovered_studio_hotspot: Option<StudioHotspotId>,
+    pub hovered_studio_rect: Option<[f32; 4]>,
+    pub selected_studio_hotspot: Option<StudioHotspotId>,
     pub selected_slot: usize,
     pub selected_upcoming_stage: Act1ZoneId,
     pub daw: DawUiState,
@@ -129,6 +137,11 @@ impl UiState {
             settings_tab: SettingsTab::Audio,
             stage_select_open: false,
             workbench_open: false,
+            studio_corkboard_open: false,
+            studio_spectrum_monitor_open: false,
+            hovered_studio_hotspot: None,
+            hovered_studio_rect: None,
+            selected_studio_hotspot: None,
             selected_slot: 1,
             selected_upcoming_stage: upcoming,
             daw: DawUiState::default(),
@@ -251,18 +264,22 @@ pub fn build_ui(ctx: &Context, state: &mut UiState, data: &UiFrameData<'_>) -> V
         return actions;
     }
 
-    let studio_daw_active =
-        state.workbench_open && data.snapshot.zone == Act1ZoneId::NeukoellnWgStudio;
+    let in_studio_hub = data.snapshot.zone == Act1ZoneId::NeukoellnWgStudio;
+    let anechoic_daw_open =
+        data.snapshot.zone == Act1ZoneId::AnechoicChamber && state.workbench_open;
 
-    if studio_daw_active {
-        // Studio DAW owns the entire layout cleanly with zero competing HUD.
+    if in_studio_hub || anechoic_daw_open {
+        // Fixed 2D Illustrated Studio Hub / Anechoic Hot-Edit DAW owns the studio header + popovers + slide-up DAW
         draw_studio_daw(ctx, state, data, &mut actions);
-        if state.show_player_down_banner {
+        if state.show_player_down_banner && in_studio_hub {
             draw_player_down_banner(ctx, state, 46.0);
         }
     } else {
         draw_top_left_zone_clock(ctx, state, data);
         draw_boss_bar(ctx, data);
+        if data.snapshot.zone == Act1ZoneId::AnechoicChamber {
+            draw_anechoic_top_right_bar(ctx, &mut actions);
+        }
         draw_bottom_left_vitals(ctx, state, data);
         draw_bottom_center_rack(ctx, state, data, &mut actions);
         draw_bottom_right_telemetry_and_prompts(ctx, state, data);
@@ -326,116 +343,133 @@ fn draw_main_menu(
         .order(Order::Middle)
         .show(ctx, |ui| {
             Frame::new()
-                .fill(Color32::from_rgba_unmultiplied(11, 13, 20, 238))
+                .fill(Color32::from_rgba_unmultiplied(11, 13, 20, 240))
                 .stroke(Stroke::new(2.0, NEON_CYAN))
                 .corner_radius(CornerRadius::same(3))
-                .inner_margin(Margin::symmetric(28, 22))
+                .inner_margin(Margin::symmetric(20, 14))
                 .show(ui, |ui| {
-                    let width = if state.stage_select_open { 720.0 } else { 520.0 };
+                    let width = 1040.0;
                     ui.set_width(width);
                     ui.set_max_width(width);
+                    let has_save_to_overwrite = state.has_existing_save
+                        || state.save_profile.highest_unlocked_stage > 1
+                        || !state.save_profile.cleared_stages.is_empty();
 
                     ui.vertical_centered(|ui| {
                         ui.label(
-                            RichText::new("ACT I // NEUKÖLLN SIGNAL")
-                                .font(FontId::monospace(12.0))
+                            RichText::new("5-ACT BERLIN SYNTH CAMPAIGN // ACT I PLAYABLE")
+                                .font(FontId::monospace(10.5))
                                 .color(SODIUM_AMBER),
                         );
                         ui.label(
                             RichText::new("K R A F T W E R K")
-                                .font(FontId::monospace(38.0))
+                                .font(FontId::monospace(34.0))
                                 .strong()
                                 .color(NEON_CYAN),
                         );
                         ui.label(
                             RichText::new("2.5D PROCEDURAL VECTOR SYNTH ACTION-RPG")
-                                .font(FontId::monospace(11.5))
+                                .font(FontId::monospace(10.5))
                                 .color(ACID_MAGENTA),
                         );
-                        ui.add_space(8.0);
+                        ui.add_space(6.0);
 
                         // Live animated oscilloscope pulse bar
-                        draw_menu_oscilloscope_bar(ui, width - 24.0, 32.0, data.telemetry, state.anim_time_secs);
-                        ui.add_space(12.0);
+                        draw_menu_oscilloscope_bar(
+                            ui,
+                            width - 24.0,
+                            26.0,
+                            data.telemetry,
+                            state.anim_time_secs,
+                        );
+                        ui.add_space(10.0);
 
-                        let has_save_to_overwrite = state.has_existing_save
-                            || state.save_profile.highest_unlocked_stage > 1
-                            || !state.save_profile.cleared_stages.is_empty();
-                        if has_save_to_overwrite {
-                            let cont_lbl = format!(
-                                "  CONTINUE (STAGE {} · {} SHARDS)  ",
-                                state.save_profile.highest_unlocked_stage,
-                                state.save_profile.signal_shards
-                            );
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let mut row_w = 152.0 + 114.0 + 92.0 + 8.0 * 2.0;
+                            if has_save_to_overwrite {
+                                row_w += 270.0 + 8.0;
+                            }
+                            let new_btn_w = if state.confirm_new_game { 260.0 } else { 192.0 };
+                            row_w += new_btn_w + 8.0;
+                            ui.add_space(((width - row_w) * 0.5).max(0.0));
+
+                            if has_save_to_overwrite {
+                                let cont_lbl = format!(
+                                    "▶ CONTINUE (ACT I · STAGE {})",
+                                    state.save_profile.highest_unlocked_stage.clamp(1, 8)
+                                );
+                                if ui
+                                    .add(
+                                        Button::new(
+                                            RichText::new(cont_lbl)
+                                                .font(FontId::monospace(12.0))
+                                                .strong()
+                                                .color(BG_INK),
+                                        )
+                                        .fill(NEON_CYAN)
+                                        .min_size(EguiVec2::new(270.0, 32.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    state.confirm_new_game = false;
+                                    actions.push(UiAction::ContinueCampaign);
+                                }
+                            }
+
+                            let (new_lbl, new_fill, new_stroke, new_txt_col) =
+                                if state.confirm_new_game {
+                                    (
+                                        "CONFIRM NEW GAME? (RESET)",
+                                        ACID_MAGENTA,
+                                        ACID_MAGENTA,
+                                        Color32::WHITE,
+                                    )
+                                } else if has_save_to_overwrite {
+                                    (
+                                        "NEW RUN (RESET)",
+                                        BG_SLATE,
+                                        NEON_CYAN,
+                                        TEXT_LIGHT,
+                                    )
+                                } else {
+                                    ("NEW RUN (RESET)", NEON_CYAN, NEON_CYAN, BG_INK)
+                                };
                             if ui
                                 .add(
                                     Button::new(
-                                        RichText::new(cont_lbl)
-                                            .font(FontId::monospace(14.5))
+                                        RichText::new(new_lbl)
+                                            .font(FontId::monospace(11.0))
                                             .strong()
-                                            .color(BG_INK),
+                                            .color(new_txt_col),
                                     )
-                                    .fill(NEON_CYAN)
-                                    .min_size(EguiVec2::new(320.0, 36.0)),
+                                    .fill(new_fill)
+                                    .stroke(Stroke::new(1.2, new_stroke))
+                                    .min_size(EguiVec2::new(new_btn_w, 32.0)),
                                 )
                                 .clicked()
                             {
-                                state.confirm_new_game = false;
-                                actions.push(UiAction::ContinueCampaign);
+                                if has_save_to_overwrite && !state.confirm_new_game {
+                                    state.confirm_new_game = true;
+                                } else {
+                                    state.confirm_new_game = false;
+                                    actions.push(UiAction::NewGame);
+                                }
                             }
-                            ui.add_space(6.0);
-                        }
 
-                        let (new_lbl, new_fill, new_stroke, new_txt_col) = if state.confirm_new_game {
-                            (
-                                "CONFIRM NEW GAME? (OVERWRITES SAVE)",
-                                ACID_MAGENTA,
-                                ACID_MAGENTA,
-                                Color32::WHITE,
-                            )
-                        } else if has_save_to_overwrite {
-                            ("  NEW GAME  ", BG_SLATE, NEON_CYAN, TEXT_LIGHT)
-                        } else {
-                            ("  NEW GAME  ", NEON_CYAN, NEON_CYAN, BG_INK)
-                        };
-                        if ui
-                            .add(
-                                Button::new(
-                                    RichText::new(new_lbl)
-                                        .font(FontId::monospace(if state.confirm_new_game { 11.5 } else { 13.5 }))
-                                        .strong()
-                                        .color(new_txt_col),
-                                )
-                                .fill(new_fill)
-                                .stroke(Stroke::new(1.2, new_stroke))
-                                .min_size(EguiVec2::new(320.0, 34.0)),
-                            )
-                            .clicked()
-                        {
-                            if has_save_to_overwrite && !state.confirm_new_game {
-                                state.confirm_new_game = true;
-                            } else {
-                                state.confirm_new_game = false;
-                                actions.push(UiAction::NewGame);
-                            }
-                        }
-                        ui.add_space(6.0);
-
-                        ui.horizontal(|ui| {
-                            ui.add_space((width - 328.0) * 0.5);
                             if ui
                                 .add(
                                     Button::new(
                                         RichText::new(if state.stage_select_open {
-                                            "▲ HIDE STAGE SELECT"
+                                            "▲ HIDE STAGES"
                                         } else {
-                                            "▼ STAGE SELECT"
+                                            "▼ STAGES 1–8"
                                         })
-                                        .font(FontId::monospace(12.0))
+                                        .font(FontId::monospace(11.0))
                                         .color(SODIUM_AMBER),
                                     )
                                     .fill(BG_SLATE)
-                                    .min_size(EguiVec2::new(158.0, 30.0)),
+                                    .min_size(EguiVec2::new(152.0, 32.0)),
                                 )
                                 .clicked()
                             {
@@ -447,36 +481,45 @@ fn draw_main_menu(
                                 .add(
                                     Button::new(
                                         RichText::new("SETTINGS")
-                                            .font(FontId::monospace(12.0))
+                                            .font(FontId::monospace(11.0))
                                             .color(TEXT_LIGHT),
                                     )
                                     .fill(BG_SLATE)
-                                    .min_size(EguiVec2::new(158.0, 30.0)),
+                                    .min_size(EguiVec2::new(114.0, 32.0)),
                                 )
                                 .clicked()
                             {
                                 state.confirm_new_game = false;
                                 state.settings_open = true;
                             }
-                        });
 
-                        ui.add_space(6.0);
-                        if ui
-                            .add(
-                                Button::new(
-                                    RichText::new("QUIT")
-                                        .font(FontId::monospace(11.5))
-                                        .color(TEXT_MUTED),
+                            if ui
+                                .add(
+                                    Button::new(
+                                        RichText::new("QUIT")
+                                            .font(FontId::monospace(11.0))
+                                            .color(TEXT_MUTED),
+                                    )
+                                    .fill(BG_INK)
+                                    .stroke(Stroke::new(1.0, PANEL_BORDER))
+                                    .min_size(EguiVec2::new(92.0, 32.0)),
                                 )
-                                .fill(BG_INK)
-                                .stroke(Stroke::new(1.0, PANEL_BORDER))
-                                .min_size(EguiVec2::new(140.0, 26.0)),
-                            )
-                            .clicked()
-                        {
-                            actions.push(UiAction::QuitApp);
-                        }
+                                .clicked()
+                            {
+                                actions.push(UiAction::QuitApp);
+                            }
+                        });
                     });
+
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    draw_five_act_campaign_rail(
+                        ui,
+                        &state.save_profile,
+                        has_save_to_overwrite,
+                        actions,
+                    );
 
                     if state.stage_select_open {
                         ui.add_space(10.0);
@@ -485,13 +528,14 @@ fn draw_main_menu(
                         draw_stage_select_grid(ui, &state.save_profile, actions);
                     }
 
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
                     ui.vertical_centered(|ui| {
                         ui.label(
                             RichText::new(format!(
-                                "Audio: {}  •  MIDI: {}",
+                                "Audio: {}  •  MIDI: {}  •  ◆ {} Shards",
                                 data.audio_backend_name,
-                                data.midi_port_name.unwrap_or("None")
+                                data.midi_port_name.unwrap_or("None"),
+                                state.save_profile.signal_shards
                             ))
                             .font(FontId::monospace(9.5))
                             .color(TEXT_MUTED),
@@ -499,6 +543,159 @@ fn draw_main_menu(
                     });
                 });
         });
+}
+
+fn draw_five_act_campaign_rail(
+    ui: &mut Ui,
+    save: &SaveProfile,
+    has_save: bool,
+    actions: &mut Vec<UiAction>,
+) {
+    ui.label(
+        RichText::new("BERLIN 5-ACT RELEASE RAIL")
+            .font(FontId::monospace(10.0))
+            .strong()
+            .color(SODIUM_AMBER),
+    );
+    ui.add_space(4.0);
+
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for act in ActInfo::ALL {
+            let act_num = act.id.number();
+            let act_unlocked = save.is_act_unlocked(act_num);
+            let is_playable = act.is_playable;
+            let border = if is_playable {
+                NEON_CYAN
+            } else if act_unlocked {
+                SODIUM_AMBER
+            } else {
+                PANEL_BORDER
+            };
+            let bg = if is_playable {
+                Color32::from_rgb(16, 28, 42)
+            } else {
+                BG_INK
+            };
+
+            Frame::new()
+                .fill(bg)
+                .stroke(Stroke::new(if is_playable { 1.6 } else { 1.0 }, border))
+                .corner_radius(CornerRadius::same(3))
+                .inner_margin(Margin::symmetric(9, 8))
+                .show(ui, |ui| {
+                    ui.set_width(180.0);
+                    ui.set_min_height(152.0);
+                    ui.vertical(|ui| {
+                        if is_playable {
+                            ui.label(
+                                RichText::new(format!(
+                                    "ACT I · PLAYABLE · STAGE {}/8",
+                                    save.highest_unlocked_stage.clamp(1, 8)
+                                ))
+                                .font(FontId::monospace(8.5))
+                                .strong()
+                                .color(NEON_CYAN),
+                            );
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!("ACT {act_num}"))
+                                        .font(FontId::monospace(11.0))
+                                        .strong()
+                                        .color(SODIUM_AMBER),
+                                );
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let status_tag = if act_unlocked { "UNLOCKED" } else { "LOCKED" };
+                                    ui.label(
+                                        RichText::new(status_tag)
+                                            .font(FontId::monospace(8.5))
+                                            .strong()
+                                            .color(if act_unlocked { SODIUM_AMBER } else { TEXT_MUTED }),
+                                    );
+                                });
+                            });
+                        }
+
+                        ui.label(
+                            RichText::new(act.title)
+                                .font(FontId::monospace(10.5))
+                                .strong()
+                                .color(if is_playable { TEXT_LIGHT } else { TEXT_MUTED }),
+                        );
+                        ui.add_space(3.0);
+                        ui.label(
+                            RichText::new(if is_playable {
+                                "NEUKÖLLN WG STUDIO · HIRAJOSHI → PHRYGIAN · 124–138 BPM"
+                            } else {
+                                act.studio_name
+                            })
+                            .font(FontId::monospace(8.5))
+                            .color(if is_playable { TEXT_LIGHT } else { TEXT_MUTED }),
+                        );
+                        if !is_playable {
+                            ui.label(
+                                RichText::new(format!("{} · {}", act.bpm_range, act.scale_summary))
+                                    .font(FontId::monospace(8.0))
+                                    .color(TEXT_MUTED),
+                            );
+                        }
+                        ui.label(
+                            RichText::new(format!("BOSS: {}", act.boss_name))
+                                .font(FontId::monospace(8.0))
+                                .color(if is_playable { ACID_MAGENTA } else { TEXT_MUTED }),
+                        );
+                        ui.label(
+                            RichText::new(act.reserved_stem_teaser)
+                                .font(FontId::monospace(8.0))
+                                .color(if is_playable { SODIUM_AMBER } else { Color32::from_rgb(104, 114, 138) }),
+                        );
+
+                        ui.add_space(6.0);
+                        if is_playable {
+                            if ui
+                                .add(
+                                    Button::new(
+                                        RichText::new("▶ ENTER STUDIO")
+                                            .font(FontId::monospace(10.0))
+                                            .strong()
+                                            .color(BG_INK),
+                                    )
+                                    .fill(NEON_CYAN)
+                                    .min_size(EguiVec2::new(172.0, 24.0)),
+                                )
+                                .clicked()
+                            {
+                                if has_save {
+                                    actions.push(UiAction::ContinueCampaign);
+                                } else {
+                                    actions.push(UiAction::NewGame);
+                                }
+                            }
+                        } else {
+                            let lock_lbl = if act_unlocked {
+                                "[UNLOCKED] COMING SOON".to_string()
+                            } else {
+                                format!("[LOCKED] CLEAR ACT {}", act_num - 1)
+                            };
+                            Frame::new()
+                                .fill(BG_SLATE)
+                                .stroke(Stroke::new(0.8, PANEL_BORDER))
+                                .corner_radius(CornerRadius::same(2))
+                                .inner_margin(Margin::symmetric(5, 4))
+                                .show(ui, |ui| {
+                                    ui.set_width(166.0);
+                                    ui.label(
+                                        RichText::new(lock_lbl)
+                                            .font(FontId::monospace(8.0))
+                                            .color(if act_unlocked { NEON_CYAN } else { TEXT_MUTED }),
+                                    );
+                                });
+                        }
+                    });
+                });
+        }
+    });
 }
 
 fn draw_menu_oscilloscope_bar(
@@ -1065,10 +1262,16 @@ fn draw_settings_modal(
                                     "Free-Pitch Industrial Override (Bypass Dark Scale quantization)",
                                 )
                                 .changed();
+                            changed |= ui
+                                .checkbox(
+                                    &mut edited.auto_engage_bass_on_guard,
+                                    "Auto-Engage Bass [2] on Bass Guard (RMB)",
+                                )
+                                .changed();
                         }
                         SettingsTab::ControlsMidi => {
                             ui.label(
-                                RichText::new("KEYBOARD & MOUSE BINDINGS")
+                                RichText::new("2.5D SIDE-SCROLLING & SYNTH MIX BINDINGS")
                                     .font(FontId::monospace(10.5))
                                     .strong()
                                     .color(NEON_CYAN),
@@ -1078,16 +1281,16 @@ fn draw_settings_modal(
                                 .spacing([16.0, 4.0])
                                 .show(ui, |ui| {
                                     let rows = [
-                                        ("WASD / Arrows", "Move (2:1 Isometric Screen-Aligned)"),
-                                        ("Mouse Aim", "Ground-Plane Synth Targeting"),
-                                        ("RMB / K / 1", "Slot 1 — SUB / BASS (Poise & Gate Slam)"),
-                                        ("LMB / J / 2", "Slot 2 — LEAD / ARP (Waveform Slash)"),
-                                        ("Q / 3", "Slot 3 — PAD / TEXTURE (Regen Slow Dome)"),
-                                        ("E / Shift / 4", "Slot 4 — PERC PARRY (Deflect + Vent Heat)"),
-                                        ("Space  |  R", "Tempo Dash  |  Half-Time Drop (100%)"),
-                                        ("B  |  Esc", "Studio DAW  |  Pause"),
-                                        ("Space (In DAW)", "Play / Stop 4-Bar Beat & Synth Preview"),
-                                        ("0 / 1-4 (In DAW)", "Switch Drums / Synth Track 1-4"),
+                                        ("A / D  |  Arrows", "Move Left / Right"),
+                                        ("Space", "Jump  |  On-Beat Double Jump"),
+                                        ("W / S  |  Up / Down", "Ladders / Ledge Vault (W) / Bass Slam (S)"),
+                                        ("Shift", "Tempo Dash (Air-Refresh on Beat / Wall)"),
+                                        ("Mouse Aim", "2.5D World-Plane Synth Targeting"),
+                                        ("LMB / J", "Channel 1 — LEAD / ARP (Waveform Slash)"),
+                                        ("RMB / K", "Channel 2 — BASS GUARD / Reflect / Slam"),
+                                        ("Q  |  E", "Channel 3 — PAD CAST  |  Channel 4 — PERC PARRY"),
+                                        ("1–8  (or Z/X/C/V)", "Live Channel Stem Toggles (1–4 Active)"),
+                                        ("R  |  B  |  Esc", "Half-Time Drop  |  Hot-Edit DAW  |  Pause"),
                                     ];
                                     for (k, desc) in rows {
                                         ui.label(
@@ -1137,21 +1340,30 @@ fn draw_top_left_zone_clock(ctx: &Context, state: &UiState, data: &UiFrameData<'
         .order(Order::Middle)
         .show(ctx, |ui| {
             cyber_panel_frame(NEON_CYAN).show(ui, |ui| {
-                // Line 1: <LEVEL_DISPLAY_NAME> · WAVE X/Y
+                // Line 1: ANECHOIC SANDBOX · FREE TEST or <LEVEL_DISPLAY_NAME> · WAVE X/Y
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(snap.level_display_name.clone())
-                            .font(FontId::monospace(12.5))
-                            .strong()
-                            .color(NEON_CYAN),
-                    );
-                    if snap.total_waves > 0 {
+                    if snap.zone == Act1ZoneId::AnechoicChamber {
                         ui.label(
-                            RichText::new(format!("· WAVE {}/{}", snap.wave_index, snap.total_waves))
-                                .font(FontId::monospace(11.5))
+                            RichText::new("ANECHOIC SANDBOX · FREE TEST")
+                                .font(FontId::monospace(12.0))
                                 .strong()
-                                .color(SODIUM_AMBER),
+                                .color(NEON_CYAN),
                         );
+                    } else {
+                        ui.label(
+                            RichText::new(snap.level_display_name.clone())
+                                .font(FontId::monospace(12.5))
+                                .strong()
+                                .color(NEON_CYAN),
+                        );
+                        if snap.total_waves > 0 {
+                            ui.label(
+                                RichText::new(format!("· WAVE {}/{}", snap.wave_index, snap.total_waves))
+                                    .font(FontId::monospace(11.5))
+                                    .strong()
+                                    .color(SODIUM_AMBER),
+                            );
+                        }
                     }
                 });
 
@@ -1241,7 +1453,12 @@ fn draw_boss_bar(ctx: &Context, data: &UiFrameData<'_>) {
         .anchor(Align2::CENTER_TOP, EguiVec2::new(0.0, 10.0))
         .order(Order::Middle)
         .show(ctx, |ui| {
-            cyber_panel_frame(ACID_MAGENTA).show(ui, |ui| {
+            Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(11, 13, 20, 246))
+                .stroke(Stroke::new(1.5, ACID_MAGENTA))
+                .corner_radius(CornerRadius::same(2))
+                .inner_margin(Margin::symmetric(12, 9))
+                .show(ui, |ui| {
                 ui.set_width(420.0);
                 ui.set_max_width(420.0);
                 ui.horizontal(|ui| {
@@ -1300,9 +1517,54 @@ fn draw_boss_bar(ctx: &Context, data: &UiFrameData<'_>) {
         });
 }
 
+fn draw_anechoic_top_right_bar(ctx: &Context, actions: &mut Vec<UiAction>) {
+    Area::new(Id::unique("anechoic_top_right_bar"))
+        .fade_in(false)
+        .anchor(Align2::RIGHT_TOP, EguiVec2::new(-12.0, 10.0))
+        .order(Order::Middle)
+        .show(ctx, |ui| {
+            cyber_panel_frame(NEON_CYAN).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if ui
+                        .add(
+                            Button::new(
+                                RichText::new("B: HOT-EDIT DAW")
+                                    .font(FontId::monospace(10.5))
+                                    .strong()
+                                    .color(BG_INK),
+                            )
+                            .fill(NEON_CYAN)
+                            .min_size(EguiVec2::new(138.0, 24.0)),
+                        )
+                        .clicked()
+                    {
+                        actions.push(UiAction::ToggleStudioConsole);
+                    }
+                    if ui
+                        .add(
+                            Button::new(
+                                RichText::new("← RETURN TO STUDIO")
+                                    .font(FontId::monospace(10.5))
+                                    .strong()
+                                    .color(BG_INK),
+                            )
+                            .fill(SODIUM_AMBER)
+                            .min_size(EguiVec2::new(152.0, 24.0)),
+                        )
+                        .clicked()
+                    {
+                        actions.push(UiAction::ReturnToStudio);
+                    }
+                });
+            });
+        });
+}
+
 fn draw_bottom_left_vitals(ctx: &Context, state: &UiState, data: &UiFrameData<'_>) {
     let p = &data.snapshot.player;
     let bm = &data.snapshot.beat_modifiers;
+    let spec = &data.snapshot.spectrum;
     let groove_col = match bm.groove_tier {
         BeatGrooveTier::DeadAir => SODIUM_AMBER,
         BeatGrooveTier::LockedGroove => NEON_CYAN,
@@ -1315,19 +1577,19 @@ fn draw_bottom_left_vitals(ctx: &Context, state: &UiState, data: &UiFrameData<'_
         .order(Order::Middle)
         .show(ctx, |ui| {
             cyber_panel_frame(PANEL_BORDER).show(ui, |ui| {
-                ui.set_width(236.0);
+                ui.set_width(248.0);
 
                 // Bar 1: SIGNAL HP
                 let hp_frac = (p.hp / p.max_hp.max(1.0)).clamp(0.0, 1.0);
                 draw_meter_bar(
                     ui,
-                    228.0,
-                    14.0,
+                    240.0,
+                    13.0,
                     hp_frac,
                     NEON_CYAN,
                     &format!("SIGNAL HP  {:.0}/{:.0}", p.hp, p.max_hp),
                 );
-                ui.add_space(4.0);
+                ui.add_space(3.0);
 
                 // Bar 2: DROP RESONANCE [R]
                 let res_frac = (p.crowd_resonance / 100.0).clamp(0.0, 1.0);
@@ -1338,8 +1600,8 @@ fn draw_bottom_left_vitals(ctx: &Context, state: &UiState, data: &UiFrameData<'_
                 };
                 draw_meter_bar(
                     ui,
-                    228.0,
-                    13.0,
+                    240.0,
+                    12.0,
                     res_frac,
                     res_col,
                     &format!("DROP RESONANCE [R]  {:.0}%", p.crowd_resonance),
@@ -1347,14 +1609,14 @@ fn draw_bottom_left_vitals(ctx: &Context, state: &UiState, data: &UiFrameData<'_
                 if p.crowd_resonance >= 100.0 {
                     ui.label(
                         RichText::new("HALF-TIME DROP READY [R]")
-                            .font(FontId::monospace(10.0))
+                            .font(FontId::monospace(9.5))
                             .strong()
                             .color(NEON_CYAN),
                     );
                 }
-                ui.add_space(4.0);
+                ui.add_space(3.0);
 
-                // Slim HEAT strip (subtle slate < 65%, pulsing amber/magenta >= 65% or Overheated)
+                // Slim HEAT strip (always labeled HEAT 0%..100%)
                 let heat_frac = (p.voice_heat / 100.0).clamp(0.0, 1.0);
                 let pulse = ((state.anim_time_secs * 8.0).sin() * 0.5 + 0.5) as f32;
                 let heat_col = if p.overheated || p.voice_heat >= 85.0 {
@@ -1364,24 +1626,44 @@ fn draw_bottom_left_vitals(ctx: &Context, state: &UiState, data: &UiFrameData<'_
                     let a = (165.0 + 90.0 * pulse) as u8;
                     Color32::from_rgba_unmultiplied(255, 158, 44, a)
                 } else {
-                    Color32::from_rgb(76, 90, 118)
+                    Color32::from_rgb(96, 114, 148)
                 };
-                draw_meter_bar(
-                    ui,
-                    228.0,
-                    6.0,
-                    heat_frac,
-                    heat_col,
-                    "",
-                );
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    ui.label(
+                        RichText::new("HEAT")
+                            .font(FontId::monospace(8.5))
+                            .strong()
+                            .color(if p.overheated {
+                                ACID_MAGENTA
+                            } else if p.voice_heat >= 65.0 {
+                                SODIUM_AMBER
+                            } else {
+                                TEXT_MUTED
+                            }),
+                    );
+                    draw_meter_bar(ui, 166.0, 7.0, heat_frac, heat_col, "");
+                    ui.label(
+                        RichText::new(format!("{:.0}%", p.voice_heat.clamp(0.0, 100.0)))
+                            .font(FontId::monospace(8.5))
+                            .strong()
+                            .color(if p.overheated {
+                                ACID_MAGENTA
+                            } else if p.voice_heat >= 65.0 {
+                                SODIUM_AMBER
+                            } else {
+                                TEXT_LIGHT
+                            }),
+                    );
+                });
                 if p.overheated || p.voice_heat >= 65.0 {
                     ui.label(
                         RichText::new(if p.overheated {
-                            format!("OVERHEAT {:.0}% — PARRY [E] TO VENT", p.voice_heat)
+                            "OVERHEAT — PARRY [E] TO VENT".to_string()
                         } else {
-                            format!("HEAT {:.0}%", p.voice_heat)
+                            format!("HIGH HEAT {:.0}% — PARRY [E] VENTS", p.voice_heat)
                         })
-                        .font(FontId::monospace(9.0))
+                        .font(FontId::monospace(8.0))
                         .strong()
                         .color(if p.overheated { ACID_MAGENTA } else { SODIUM_AMBER }),
                     );
@@ -1391,7 +1673,7 @@ fn draw_bottom_left_vitals(ctx: &Context, state: &UiState, data: &UiFrameData<'_
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!("◆ {} SHARDS", data.snapshot.signal_shards))
-                            .font(FontId::monospace(9.5))
+                            .font(FontId::monospace(9.0))
                             .strong()
                             .color(SODIUM_AMBER),
                     );
@@ -1404,12 +1686,117 @@ fn draw_bottom_left_vitals(ctx: &Context, state: &UiState, data: &UiFrameData<'_
                             .show(ui, |ui| {
                                 ui.label(
                                     RichText::new(format!("GROOVE {:.0}%", bm.headroom_pct))
-                                        .font(FontId::monospace(8.5))
+                                        .font(FontId::monospace(8.0))
                                         .color(groove_col),
                                 );
                             });
                     });
                 });
+
+                // Compact 3-Band Live Spectrum Widget (LOW / MID / HIGH + 85% tick + mix state pill)
+                ui.add_space(3.0);
+                ui.separator();
+                ui.add_space(2.0);
+                let (state_lbl, state_col) = if spec.drop_ready {
+                    ("DROP READY!", SODIUM_AMBER)
+                } else {
+                    match spec.mix_state {
+                        SpectralMixState::MasteredFlow => ("MASTERED FLOW", NEON_CYAN),
+                        SpectralMixState::BreakdownStealth => ("STEALTH", TEXT_MUTED),
+                        SpectralMixState::LowMudClip => ("LOW MUD!", SODIUM_AMBER),
+                        SpectralMixState::MidBoxyClip => ("MID CLIP!", SODIUM_AMBER),
+                        SpectralMixState::HighShrillClip => ("HIGH CLIP!", ACID_MAGENTA),
+                        SpectralMixState::MasterOverload => ("OVERLOAD!", ACID_MAGENTA),
+                    }
+                };
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("3-BAND MIX")
+                            .font(FontId::monospace(8.5))
+                            .strong()
+                            .color(TEXT_LIGHT),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        Frame::new()
+                            .fill(BG_INK)
+                            .stroke(Stroke::new(0.9, state_col))
+                            .corner_radius(CornerRadius::same(2))
+                            .inner_margin(Margin::symmetric(5, 1))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(state_lbl)
+                                        .font(FontId::monospace(8.0))
+                                        .strong()
+                                        .color(state_col),
+                                );
+                            });
+                    });
+                });
+
+                ui.add_space(2.0);
+                for (band_lbl, val, base_col, tick_thresh) in [
+                    ("LO ", spec.low, SODIUM_AMBER, 0.85_f32),
+                    ("MD ", spec.mid, NEON_CYAN, 0.85_f32),
+                    ("HI ", spec.high, ACID_MAGENTA, 0.85_f32),
+                    ("SUM", spec.total_energy, Color32::WHITE, 1.00_f32),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(band_lbl)
+                                .font(FontId::monospace(8.0))
+                                .strong()
+                                .color(if band_lbl == "SUM" && val > 1.0 {
+                                    Color32::from_rgb(255, 56, 96)
+                                } else {
+                                    base_col
+                                }),
+                        );
+                        let (rect, _) =
+                            ui.allocate_exact_size(EguiVec2::new(206.0, 7.5), Sense::hover());
+                        let painter = ui.painter();
+                        painter.rect_filled(rect, CornerRadius::same(1), BG_INK);
+                        let frac = (val / 1.2).clamp(0.0, 1.0);
+                        let bar_col = if band_lbl == "SUM" {
+                            if val > 1.0 {
+                                Color32::from_rgb(255, 56, 96)
+                            } else {
+                                Color32::WHITE
+                            }
+                        } else if val > 1.0 {
+                            ACID_MAGENTA
+                        } else if val > 0.85 {
+                            SODIUM_AMBER
+                        } else {
+                            base_col
+                        };
+                        if frac > 0.01 {
+                            let fr = Rect::from_min_max(
+                                rect.min,
+                                Pos2::new(rect.left() + rect.width() * frac, rect.max.y),
+                            );
+                            painter.rect_filled(fr, CornerRadius::same(1), bar_col);
+                        }
+                        // Threshold tick (85% headroom for LO/MD/HI; 100% overload for SUM)
+                        let tick_x = rect.left() + rect.width() * (tick_thresh / 1.2);
+                        painter.line_segment(
+                            [Pos2::new(tick_x, rect.top()), Pos2::new(tick_x, rect.bottom())],
+                            Stroke::new(
+                                1.0,
+                                if band_lbl == "SUM" {
+                                    Color32::from_rgba_unmultiplied(255, 56, 96, 195)
+                                } else {
+                                    Color32::from_rgba_unmultiplied(255, 255, 255, 140)
+                                },
+                            ),
+                        );
+                        painter.rect_stroke(
+                            rect,
+                            CornerRadius::same(1),
+                            Stroke::new(0.8, PANEL_BORDER),
+                            StrokeKind::Inside,
+                        );
+                    });
+                }
             });
         });
 }
@@ -1421,8 +1808,9 @@ fn draw_bottom_center_rack(
     actions: &mut Vec<UiAction>,
 ) {
     let snap = data.snapshot;
-    let tel = data.telemetry;
-    let in_studio = snap.zone == Act1ZoneId::NeukoellnWgStudio;
+    let spec = &snap.spectrum;
+    let in_studio_or_sandbox = snap.zone.is_studio_or_sandbox();
+    let drop_pulse = ((state.anim_time_secs * 7.5).sin() * 0.5 + 0.5) as f32;
 
     Area::new(Id::unique("hud_bottom_center"))
         .fade_in(false)
@@ -1430,106 +1818,211 @@ fn draw_bottom_center_rack(
         .order(Order::Middle)
         .show(ctx, |ui| {
             cyber_panel_frame(PANEL_BORDER).show(ui, |ui| {
-                ui.set_width(540.0);
-                ui.set_max_width(540.0);
+                ui.set_width(564.0);
+                ui.set_max_width(564.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("ACT I SYNTH RIG")
+                        RichText::new("1–8 LIVE STEM MIX")
                             .font(FontId::monospace(10.0))
                             .strong()
                             .color(SODIUM_AMBER),
                     );
+                    ui.label(
+                        RichText::new("[1–4 / Z X C V]")
+                            .font(FontId::monospace(8.5))
+                            .color(TEXT_MUTED),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if in_studio {
+                        if in_studio_or_sandbox {
                             let lbl = if state.workbench_open {
-                                "[B] HIDE STUDIO DAW"
+                                "[B] HIDE DAW"
                             } else {
-                                "[B] OPEN STUDIO DAW"
+                                "[B] HOT-EDIT DAW"
                             };
                             if ui
-                                .small_button(RichText::new(lbl).font(FontId::monospace(10.0)).color(NEON_CYAN))
+                                .small_button(RichText::new(lbl).font(FontId::monospace(9.5)).color(NEON_CYAN))
                                 .clicked()
                             {
                                 actions.push(UiAction::ToggleStudioConsole);
                             }
                         } else {
                             ui.label(
-                                RichText::new("RIG LOCKED")
-                                    .font(FontId::monospace(9.5))
+                                RichText::new("PATCH LOCKED · LIVE STEMS ARMED")
+                                    .font(FontId::monospace(8.5))
                                     .color(TEXT_MUTED),
                             );
                         }
+
+                        // Compact [E] PARRY status pill (flashes magenta/amber when HEAT >= 65%)
+                        let high_heat = snap.player.overheated || snap.player.voice_heat >= 65.0;
+                        let parry_flash = ((state.anim_time_secs * 9.0).sin() * 0.5 + 0.5) as f32;
+                        let (parry_bg, parry_border, parry_txt_col, parry_txt) = if high_heat {
+                            let is_mag = parry_flash >= 0.5;
+                            let col = if is_mag { ACID_MAGENTA } else { SODIUM_AMBER };
+                            (col, Color32::WHITE, BG_INK, "[E] PARRY · VENT")
+                        } else {
+                            (BG_INK, ACID_MAGENTA, ACID_MAGENTA, "[E] PARRY")
+                        };
+                        Frame::new()
+                            .fill(parry_bg)
+                            .stroke(Stroke::new(1.0, parry_border))
+                            .corner_radius(CornerRadius::same(2))
+                            .inner_margin(Margin::symmetric(5, 1))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(parry_txt)
+                                        .font(FontId::monospace(8.0))
+                                        .strong()
+                                        .color(parry_txt_col),
+                                );
+                            });
                     });
                 });
 
-                ui.add_space(2.0);
+                ui.add_space(3.0);
+                // Active Channels 1..4 in canonical ChannelId order: [Lead, Bass, Pads, Beat]
                 ui.horizontal(|ui| {
-                    let key_tags = ["RMB", "LMB", "Q", "E"];
-                    let slot_short = ["1 SUB", "2 LEAD", "3 PAD", "4 PERC"];
-                    for i in 0..4 {
-                        let hud_slot = &snap.rack_slots[i];
-                        let patch = &data.active_slots[i];
-                        let stroke_c = rgba_to_color32(hud_slot.stroke_rgba);
-                        let is_selected = in_studio && state.workbench_open && state.selected_slot == i;
-                        let border = if is_selected { NEON_CYAN } else { stroke_c };
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let ch_meta = [
+                        (0usize, 1usize, "1 LEAD", "LMB", NEON_CYAN),
+                        (1usize, 0usize, "2 BASS", "RMB", SODIUM_AMBER),
+                        (2usize, 2usize, "3 PADS", "Q", Color32::from_rgb(146, 108, 255)),
+                        (3usize, 3usize, "4 BEAT", "[4/V]", ACID_MAGENTA),
+                    ];
+                    for (ch, slot_idx, title, bind, col) in ch_meta {
+                        let active = spec.channel_active[ch];
+                        let hud_slot = &snap.rack_slots[slot_idx];
+                        let border = if active { col } else { PANEL_BORDER };
+                        let fill = if active {
+                            BG_SLATE
+                        } else {
+                            Color32::from_rgba_unmultiplied(12, 14, 22, 210)
+                        };
+                        let title_col = if active { col } else { TEXT_MUTED };
 
                         let resp = Frame::new()
-                            .fill(BG_SLATE)
-                            .stroke(Stroke::new(if is_selected { 2.0 } else { 1.0 }, border))
+                            .fill(fill)
+                            .stroke(Stroke::new(if active { 1.4 } else { 0.9 }, border))
                             .corner_radius(CornerRadius::same(2))
-                            .inner_margin(Margin::symmetric(7, 5))
+                            .inner_margin(Margin::symmetric(7, 4))
                             .show(ui, |ui| {
                                 ui.vertical(|ui| {
-                                    ui.set_width(114.0);
-                                    ui.set_max_width(114.0);
+                                    ui.set_width(120.0);
+                                    ui.set_max_width(120.0);
                                     ui.horizontal(|ui| {
                                         ui.label(
-                                            RichText::new(format!("{} · {}", slot_short[i], key_tags[i]))
-                                                .font(FontId::monospace(9.5))
+                                            RichText::new(format!("{title} · {bind}"))
+                                                .font(FontId::monospace(9.0))
                                                 .strong()
-                                                .color(stroke_c),
+                                                .color(title_col),
                                         );
-                                        if !in_studio {
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    ui.label(
-                                                        RichText::new("LCK")
-                                                            .font(FontId::monospace(8.0))
-                                                            .color(TEXT_MUTED),
-                                                    );
-                                                },
-                                            );
-                                        }
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                let badge = if !active {
+                                                    ("MUTED", TEXT_MUTED)
+                                                } else if spec.drop_ready && (ch == 1 || ch == 3) {
+                                                    (
+                                                        "DROP",
+                                                        Color32::from_rgba_unmultiplied(
+                                                            255,
+                                                            158,
+                                                            44,
+                                                            (150.0 + 105.0 * drop_pulse) as u8,
+                                                        ),
+                                                    )
+                                                } else {
+                                                    ("ON", col)
+                                                };
+                                                ui.label(
+                                                    RichText::new(badge.0)
+                                                        .font(FontId::monospace(8.0))
+                                                        .strong()
+                                                        .color(badge.1),
+                                                );
+                                            },
+                                        );
                                     });
+                                    let sub_txt = if !active {
+                                        "MUTED [PRESS KEY]".to_string()
+                                    } else if spec.drop_ready && (ch == 1 || ch == 3) {
+                                        "DROP READY ON BEAT 1!".to_string()
+                                    } else if ch == 3 {
+                                        format!("GROOVE {:.0}%", snap.beat_modifiers.headroom_pct)
+                                    } else {
+                                        pretty_patch_name(&hud_slot.patch_name)
+                                    };
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(pretty_patch_name(&hud_slot.patch_name))
-                                                .font(FontId::monospace(8.5))
-                                                .color(TEXT_LIGHT),
+                                            RichText::new(sub_txt)
+                                                .font(FontId::monospace(8.0))
+                                                .color(if !active {
+                                                    TEXT_MUTED
+                                                } else if spec.drop_ready && (ch == 1 || ch == 3) {
+                                                    SODIUM_AMBER
+                                                } else {
+                                                    TEXT_LIGHT
+                                                }),
                                         )
                                         .truncate(),
                                     );
-                                    let roll = patch.sequencer.effective_piano_roll(patch.slot_type);
-                                    let active_notes = roll.steps.iter().filter(|s| s.degree.is_some()).count();
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} NOTES · S{}/16",
-                                            active_notes,
-                                            hud_slot.current_step + 1
-                                        ))
-                                        .font(FontId::monospace(8.0))
-                                        .color(TEXT_MUTED),
-                                    );
-                                    let vu = tel.slot_envelopes[i].clamp(0.0, 1.0);
-                                    draw_meter_bar(ui, 112.0, 4.0, vu, stroke_c, "");
+                                    let vu = if active {
+                                        spec.channel_levels[ch]
+                                            .max(data.telemetry.slot_envelopes[slot_idx])
+                                            .clamp(0.0, 1.0)
+                                    } else {
+                                        0.0
+                                    };
+                                    draw_meter_bar(ui, 118.0, 4.0, vu, title_col, "");
                                 });
                             })
                             .response;
 
-                        if in_studio && resp.interact(Sense::click()).clicked() {
-                            actions.push(UiAction::SelectSlot(i));
+                        if resp.interact(Sense::click()).clicked() {
+                            actions.push(UiAction::ToggleChannel(ch));
                         }
+                    }
+                });
+
+                ui.add_space(4.0);
+                // Reserved Stems 5..8 dimmed placeholder pips
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let reserved_pips = [
+                        (4usize, "[5 ARP]"),
+                        (5usize, "[6 FX]"),
+                        (6usize, "[7 MOD]"),
+                        (7usize, "[8 MST]"),
+                    ];
+                    for (ch, short_lbl) in reserved_pips {
+                        let cid = ChannelId::ALL[ch];
+                        let r = Frame::new()
+                            .fill(BG_INK)
+                            .stroke(Stroke::new(0.7, PANEL_BORDER))
+                            .corner_radius(CornerRadius::same(2))
+                            .inner_margin(Margin::symmetric(6, 2))
+                            .show(ui, |ui| {
+                                ui.set_width(122.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(short_lbl)
+                                            .font(FontId::monospace(8.0))
+                                            .color(Color32::from_rgb(92, 102, 126)),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new("ACTS II–V")
+                                                    .font(FontId::monospace(7.5))
+                                                    .color(Color32::from_rgb(76, 84, 104)),
+                                            );
+                                        },
+                                    );
+                                });
+                            })
+                            .response;
+                        r.on_hover_text(cid.role_label());
                     }
                 });
             });
@@ -2277,9 +2770,4 @@ fn draw_meter_bar(
         );
         painter.text(pos, Align2::LEFT_CENTER, label, font, Color32::WHITE);
     }
-}
-
-#[inline]
-pub(crate) fn rgba_to_color32(rgba: [u8; 4]) -> Color32 {
-    Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3])
 }

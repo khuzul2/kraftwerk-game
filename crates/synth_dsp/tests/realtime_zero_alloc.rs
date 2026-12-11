@@ -175,12 +175,28 @@ fn process_block_performs_zero_allocations_and_zero_deallocations() {
             });
             let _ = tx.push(DspMessage::SetMasterVolume(0.9));
             let _ = tx.push(DspMessage::SetPauseMuffle(true));
+            let _ = tx.push(DspMessage::SetChannelActive {
+                channel: 1,
+                active: false,
+            });
+            let _ = tx.push(DspMessage::SetChannelActive {
+                channel: 2,
+                active: false,
+            });
         }
         if block == 128 {
             let _ = tx.push(DspMessage::SetPauseMuffle(false));
             let _ = tx.push(DspMessage::SetAmbience {
                 active: false,
                 rain_level: 0.0,
+            });
+            let _ = tx.push(DspMessage::SetChannelMask(0b0000_1111));
+        }
+        if block % 24 == 10 {
+            let ch = ((block / 24) % 8) as u8;
+            let _ = tx.push(DspMessage::SetChannelActive {
+                channel: ch,
+                active: (block / 24) % 2 == 0,
             });
         }
         if block % 12 == 0 {

@@ -33,6 +33,8 @@ pub struct GameSettings {
     pub show_perf_hud: bool,
     pub difficulty: Difficulty,
     pub rhythm_assist: bool,
+    #[serde(default)]
+    pub auto_engage_bass_on_guard: bool,
 }
 
 impl Default for GameSettings {
@@ -53,6 +55,7 @@ impl Default for GameSettings {
             show_perf_hud: false,
             difficulty: Difficulty::Standard,
             rhythm_assist: false,
+            auto_engage_bass_on_guard: false,
         }
     }
 }

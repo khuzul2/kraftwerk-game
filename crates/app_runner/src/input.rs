@@ -7,7 +7,7 @@ use engine_core::SimInput;
 use game_data::{FxNode, PatchCartridge, SynthEngine};
 use gilrs::{Axis, Button, EventType, Gilrs};
 use glam::Vec2;
-use vector_render::Isometric2To1;
+use vector_render::{Isometric2To1, SideScroll25D};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -35,6 +35,7 @@ pub struct MidiCcUpdate {
 /// Context passed to [`InputManager::build_sim_input`].
 pub struct SimInputContext<'a> {
     pub iso: &'a Isometric2To1,
+    pub side_cam: Option<&'a SideScroll25D>,
     pub viewport: Vec2,
     pub player_pos: Vec2,
     pub workbench_open: bool,
@@ -57,11 +58,14 @@ pub struct InputManager {
     pad_aim: Vec2,
     pad_slot_held: [bool; 4],
     pad_slot_just_pressed: [bool; 4],
+    pad_jump_held: bool,
+    pad_jump_pressed: bool,
     pad_dash_pressed: bool,
     pad_drop_pressed: bool,
     pad_interact_pressed: bool,
     pad_bank_pressed: bool,
     pad_workbench_toggle: bool,
+    pad_dpad_channel_pressed: [bool; 4],
 
     pub midi: MidiController,
     midi_slot_held: [bool; 4],
@@ -96,11 +100,14 @@ impl InputManager {
             pad_aim: Vec2::ZERO,
             pad_slot_held: [false; 4],
             pad_slot_just_pressed: [false; 4],
+            pad_jump_held: false,
+            pad_jump_pressed: false,
             pad_dash_pressed: false,
             pad_drop_pressed: false,
             pad_interact_pressed: false,
             pad_bank_pressed: false,
             pad_workbench_toggle: false,
+            pad_dpad_channel_pressed: [false; 4],
             midi: MidiController::new(),
             midi_slot_held: [false; 4],
             midi_slot_just_pressed: [false; 4],
@@ -128,6 +135,17 @@ impl InputManager {
         if pos_px.is_finite() {
             self.mouse_pos_px = pos_px;
         }
+    }
+
+    pub fn mouse_pos_px(&self) -> Vec2 {
+        self.mouse_pos_px
+    }
+
+    /// Consumes a fresh LMB click for Fixed 2D Studio hotspot selection.
+    pub fn take_studio_lmb_click(&mut self) -> bool {
+        let clicked = self.mouse_just_pressed[0];
+        self.mouse_just_pressed[0] = false;
+        clicked
     }
 
     pub fn handle_mouse_button(&mut self, button: MouseButton, state: ElementState) {
@@ -165,6 +183,7 @@ impl InputManager {
         self.mouse_held = [false; 3];
         self.midi_slot_held = [false; 4];
         self.pad_slot_held = [false; 4];
+        self.pad_jump_held = false;
         self.clear_edge_triggers();
     }
 
@@ -175,11 +194,13 @@ impl InputManager {
         self.mouse_just_pressed = [false; 3];
         self.scroll_delta_y = 0.0;
         self.pad_slot_just_pressed = [false; 4];
+        self.pad_jump_pressed = false;
         self.pad_dash_pressed = false;
         self.pad_drop_pressed = false;
         self.pad_interact_pressed = false;
         self.pad_bank_pressed = false;
         self.pad_workbench_toggle = false;
+        self.pad_dpad_channel_pressed = [false; 4];
         self.midi_slot_just_pressed = [false; 4];
         self.pending_midi_ccs.clear();
     }
@@ -207,8 +228,15 @@ impl InputManager {
                             self.pad_slot_held[3] = true;
                             self.pad_slot_just_pressed[3] = true;
                         }
-                        Button::South => self.pad_dash_pressed = true,
-                        Button::East => self.pad_interact_pressed = true,
+                        Button::South => {
+                            self.pad_jump_held = true;
+                            self.pad_jump_pressed = true;
+                        }
+                        Button::East => self.pad_dash_pressed = true,
+                        Button::DPadUp => self.pad_dpad_channel_pressed[0] = true,
+                        Button::DPadDown => self.pad_dpad_channel_pressed[1] = true,
+                        Button::DPadLeft => self.pad_dpad_channel_pressed[2] = true,
+                        Button::DPadRight => self.pad_dpad_channel_pressed[3] = true,
                         Button::Select => self.pad_bank_pressed = true,
                         Button::Start => self.pad_workbench_toggle = true,
                         Button::LeftThumb | Button::RightThumb => self.pad_drop_pressed = true,
@@ -219,6 +247,7 @@ impl InputManager {
                         Button::North | Button::LeftTrigger => self.pad_slot_held[0] = false,
                         Button::LeftTrigger2 => self.pad_slot_held[2] = false,
                         Button::RightTrigger2 => self.pad_slot_held[3] = false,
+                        Button::South => self.pad_jump_held = false,
                         _ => {}
                     },
                     EventType::AxisChanged(axis, val, _) => match axis {
@@ -333,7 +362,7 @@ impl InputManager {
         let mut screen_right = 0.0_f32;
         let mut screen_up = 0.0_f32;
 
-        if !egui_wants_keyboard {
+        if !egui_wants_keyboard && !workbench_open {
             if self.keys_held.contains(&KeyCode::KeyD)
                 || self.keys_held.contains(&KeyCode::ArrowRight)
             {
@@ -356,15 +385,30 @@ impl InputManager {
             }
         }
 
-        screen_right = (screen_right + self.pad_move.x).clamp(-1.0, 1.0);
-        screen_up = (screen_up + self.pad_move.y).clamp(-1.0, 1.0);
+        if !workbench_open {
+            screen_right = (screen_right + self.pad_move.x).clamp(-1.0, 1.0);
+            screen_up = (screen_up + self.pad_move.y).clamp(-1.0, 1.0);
+        } else {
+            screen_right = 0.0;
+            screen_up = 0.0;
+        }
 
-        let move_vec = screen_axes_to_iso_world(screen_right, screen_up);
+        let move_vec = if ctx.side_cam.is_some() {
+            Vec2::new(screen_right, screen_up)
+        } else {
+            screen_axes_to_iso_world(screen_right, screen_up)
+        };
 
-        // Aim: right stick override if tilted, otherwise exact 2:1 isometric ground raycast
+        // Aim: right stick override if tilted, otherwise exact 2.5D world-plane or 2:1 ground raycast
         let aim_world = if self.pad_aim.length_squared() > 0.09 {
-            let stick_world = screen_axes_to_iso_world(self.pad_aim.x, self.pad_aim.y);
-            player_pos + stick_world * 4.5
+            if ctx.side_cam.is_some() {
+                player_pos + self.pad_aim.normalize_or_zero() * 4.5
+            } else {
+                let stick_world = screen_axes_to_iso_world(self.pad_aim.x, self.pad_aim.y);
+                player_pos + stick_world * 4.5
+            }
+        } else if let Some(side_cam) = ctx.side_cam {
+            side_cam.screen_to_world_plane(self.mouse_pos_px, viewport)
         } else {
             iso.screen_to_world_ground(self.mouse_pos_px, viewport)
         };
@@ -382,64 +426,84 @@ impl InputManager {
             !egui_wants_keyboard && !workbench_open && self.keys_just_pressed.contains(&code)
         };
 
-        // Slot 0: SubBass (RMB / K / 1)
-        // Slot 1: LeadArp (LMB / J / 2)
-        // Slot 2: PadTexture (Q / 3)
-        // Slot 3: PercTrigger (E / Shift / 4)
+        // Slot 0: SubBass / Bass Guard (RMB / K)
+        // Slot 1: LeadArp (LMB / J)
+        // Slot 2: PadTexture (Q)
+        // Slot 3: PercTrigger (E)
+        let bass_guard_held =
+            rmb_held || kb_held(KeyCode::KeyK) || self.pad_slot_held[0] || self.midi_slot_held[0];
+
         let slot_held = [
-            rmb_held
-                || kb_held(KeyCode::KeyK)
-                || kb_held(KeyCode::Digit1)
-                || self.pad_slot_held[0]
-                || self.midi_slot_held[0],
+            if ctx.side_cam.is_some() {
+                false
+            } else {
+                bass_guard_held
+            },
             lmb_held
                 || kb_held(KeyCode::KeyJ)
-                || kb_held(KeyCode::Digit2)
                 || self.pad_slot_held[1]
                 || self.midi_slot_held[1],
-            kb_held(KeyCode::KeyQ)
-                || kb_held(KeyCode::Digit3)
-                || self.pad_slot_held[2]
-                || self.midi_slot_held[2],
-            kb_held(KeyCode::KeyE)
-                || kb_held(KeyCode::ShiftLeft)
-                || kb_held(KeyCode::ShiftRight)
-                || kb_held(KeyCode::Digit4)
-                || self.pad_slot_held[3]
-                || self.midi_slot_held[3],
+            kb_held(KeyCode::KeyQ) || self.pad_slot_held[2] || self.midi_slot_held[2],
+            kb_held(KeyCode::KeyE) || self.pad_slot_held[3] || self.midi_slot_held[3],
         ];
 
         let mut slot_just_pressed = [
             rmb_just
                 || kb_just(KeyCode::KeyK)
-                || kb_just(KeyCode::Digit1)
                 || self.pad_slot_just_pressed[0]
                 || self.midi_slot_just_pressed[0],
             lmb_just
                 || kb_just(KeyCode::KeyJ)
-                || kb_just(KeyCode::Digit2)
                 || self.pad_slot_just_pressed[1]
                 || self.midi_slot_just_pressed[1],
             kb_just(KeyCode::KeyQ)
-                || kb_just(KeyCode::Digit3)
                 || self.pad_slot_just_pressed[2]
                 || self.midi_slot_just_pressed[2],
             kb_just(KeyCode::KeyE)
-                || kb_just(KeyCode::ShiftLeft)
-                || kb_just(KeyCode::ShiftRight)
-                || kb_just(KeyCode::Digit4)
                 || self.pad_slot_just_pressed[3]
                 || self.midi_slot_just_pressed[3],
         ];
 
-        let mut dash_pressed = kb_just(KeyCode::Space) || self.pad_dash_pressed;
+        let mut channel_toggle_pressed = [
+            kb_just(KeyCode::Digit1) || kb_just(KeyCode::KeyZ) || self.pad_dpad_channel_pressed[0],
+            kb_just(KeyCode::Digit2) || kb_just(KeyCode::KeyX) || self.pad_dpad_channel_pressed[1],
+            kb_just(KeyCode::Digit3) || kb_just(KeyCode::KeyC) || self.pad_dpad_channel_pressed[2],
+            kb_just(KeyCode::Digit4) || kb_just(KeyCode::KeyV) || self.pad_dpad_channel_pressed[3],
+            kb_just(KeyCode::Digit5),
+            kb_just(KeyCode::Digit6),
+            kb_just(KeyCode::Digit7),
+            kb_just(KeyCode::Digit8),
+        ];
+
+        let (mut jump_pressed, jump_held, mut dash_pressed) = if ctx.side_cam.is_some() {
+            (
+                kb_just(KeyCode::Space) || self.pad_jump_pressed,
+                !egui_wants_keyboard
+                    && !workbench_open
+                    && (self.keys_held.contains(&KeyCode::Space) || self.pad_jump_held),
+                kb_just(KeyCode::ShiftLeft)
+                    || kb_just(KeyCode::ShiftRight)
+                    || self.pad_dash_pressed,
+            )
+        } else {
+            (
+                false,
+                false,
+                kb_just(KeyCode::Space) || self.pad_dash_pressed || self.pad_jump_pressed,
+            )
+        };
+        let climb_axis = if ctx.side_cam.is_some() {
+            screen_up
+        } else {
+            0.0
+        };
         let mut drop_overload_pressed = kb_just(KeyCode::KeyR) || self.pad_drop_pressed;
         let mut bank_next_pressed = false;
         let mut interact_pressed =
             kb_just(KeyCode::KeyF) || kb_just(KeyCode::Enter) || self.pad_interact_pressed;
 
         let mut macro_cutoff_delta = 0.0_f32;
-        if !egui_wants_keyboard {
+        if !egui_wants_keyboard && !workbench_open {
             if self.keys_just_pressed.contains(&KeyCode::BracketRight) {
                 macro_cutoff_delta += 0.35;
             }
@@ -447,12 +511,12 @@ impl InputManager {
                 macro_cutoff_delta -= 0.35;
             }
         }
-        if !egui_wants_pointer && self.scroll_delta_y.abs() > 1e-3 {
+        if !egui_wants_pointer && !workbench_open && self.scroll_delta_y.abs() > 1e-3 {
             macro_cutoff_delta += self.scroll_delta_y * 0.25;
         }
 
         let mut macro_drive_delta = 0.0_f32;
-        if !egui_wants_keyboard {
+        if !egui_wants_keyboard && !workbench_open {
             if self.keys_just_pressed.contains(&KeyCode::Equal) {
                 macro_drive_delta += 0.35;
             }
@@ -466,13 +530,17 @@ impl InputManager {
             self.mouse_just_pressed = [false; 3];
             self.scroll_delta_y = 0.0;
             self.pad_slot_just_pressed = [false; 4];
+            self.pad_jump_pressed = false;
             self.pad_dash_pressed = false;
             self.pad_drop_pressed = false;
             self.pad_interact_pressed = false;
             self.pad_bank_pressed = false;
+            self.pad_dpad_channel_pressed = [false; 4];
             self.midi_slot_just_pressed = [false; 4];
         } else {
             slot_just_pressed = [false; 4];
+            channel_toggle_pressed = [false; 8];
+            jump_pressed = false;
             dash_pressed = false;
             drop_overload_pressed = false;
             bank_next_pressed = false;
@@ -493,6 +561,11 @@ impl InputManager {
             workbench_open,
             macro_cutoff_delta,
             macro_drive_delta,
+            channel_toggle_pressed,
+            jump_pressed,
+            jump_held,
+            climb_axis,
+            bass_guard_held,
         }
     }
 }
@@ -616,5 +689,65 @@ mod tests {
             })
             .unwrap();
         assert!((drive - 12.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn workbench_open_blocks_wasd_and_macros_and_sidescroll_rmb_does_not_hold_slot0() {
+        let mut input = InputManager::new();
+        let iso = Isometric2To1::default();
+        let side = SideScroll25D::default();
+        let vp = Vec2::new(1280.0, 720.0);
+
+        for code in [
+            KeyCode::KeyD,
+            KeyCode::KeyW,
+            KeyCode::BracketRight,
+            KeyCode::Equal,
+        ] {
+            input.handle_key_event(PhysicalKey::Code(code), ElementState::Pressed, false);
+        }
+        let daw_sim = input.build_sim_input(&SimInputContext {
+            iso: &iso,
+            side_cam: Some(&side),
+            viewport: vp,
+            player_pos: Vec2::ZERO,
+            workbench_open: true,
+            egui_wants_pointer: false,
+            egui_wants_keyboard: false,
+            consume_edges: true,
+        });
+        assert_eq!(daw_sim.move_vec, Vec2::ZERO);
+        assert_eq!(daw_sim.macro_cutoff_delta, 0.0);
+        assert_eq!(daw_sim.macro_drive_delta, 0.0);
+
+        // Holding RMB in SideScroll25D engages bass_guard_held without holding slot_held[0]
+        input.handle_mouse_button(MouseButton::Right, ElementState::Pressed);
+        let tap = input.build_sim_input(&SimInputContext {
+            iso: &iso,
+            side_cam: Some(&side),
+            viewport: vp,
+            player_pos: Vec2::ZERO,
+            workbench_open: false,
+            egui_wants_pointer: false,
+            egui_wants_keyboard: false,
+            consume_edges: true,
+        });
+        assert!(tap.bass_guard_held);
+        assert!(tap.slot_just_pressed[0]);
+        assert!(!tap.slot_held[0]);
+
+        let hold = input.build_sim_input(&SimInputContext {
+            iso: &iso,
+            side_cam: Some(&side),
+            viewport: vp,
+            player_pos: Vec2::ZERO,
+            workbench_open: false,
+            egui_wants_pointer: false,
+            egui_wants_keyboard: false,
+            consume_edges: true,
+        });
+        assert!(hold.bass_guard_held);
+        assert!(!hold.slot_just_pressed[0]);
+        assert!(!hold.slot_held[0]);
     }
 }

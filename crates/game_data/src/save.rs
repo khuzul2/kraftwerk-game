@@ -79,6 +79,12 @@ pub struct SaveProfile {
     pub best_ranks: Vec<(u8, StageRankRecord)>,
     pub b_side_unlocked: bool,
     pub b_side_cleared: bool,
+    #[serde(default = "default_one_u8")]
+    pub highest_unlocked_act: u8,
+    #[serde(default)]
+    pub cleared_acts: Vec<u8>,
+    #[serde(default = "default_channel_mask")]
+    pub default_channel_mask: u8,
     pub signal_shards: u32,
     pub upgrades: PlayerUpgrades,
     pub unlocked_oscs: Vec<WaveformKind>,
@@ -91,6 +97,14 @@ pub struct SaveProfile {
     pub rack_banks: Option<[[PatchCartridge; 4]; 3]>,
 }
 
+fn default_one_u8() -> u8 {
+    1
+}
+
+fn default_channel_mask() -> u8 {
+    0b0000_1111
+}
+
 impl Default for SaveProfile {
     fn default() -> Self {
         Self {
@@ -99,6 +113,9 @@ impl Default for SaveProfile {
             best_ranks: Vec::new(),
             b_side_unlocked: false,
             b_side_cleared: false,
+            highest_unlocked_act: 1,
+            cleared_acts: Vec::new(),
+            default_channel_mask: 0b0000_1111,
             signal_shards: 0,
             upgrades: PlayerUpgrades::default(),
             unlocked_oscs: vec![
@@ -160,6 +177,7 @@ impl SaveProfile {
             }
         }
         profile.highest_unlocked_stage = profile.highest_unlocked_stage.clamp(1, 8);
+        profile.highest_unlocked_act = profile.highest_unlocked_act.clamp(1, 5);
         Ok(profile)
     }
 
@@ -198,6 +216,23 @@ impl SaveProfile {
     /// Saves this `SaveProfile` to `Self::save_path()`.
     pub fn save(&self) -> Result<(), String> {
         self.save_to_path(&Self::save_path())
+    }
+
+    /// Returns `true` if campaign Act `act` (`1..=5`) is unlocked in this save profile.
+    pub fn is_act_unlocked(&self, act: u8) -> bool {
+        (1..=5).contains(&act) && act <= self.highest_unlocked_act.clamp(1, 5)
+    }
+
+    /// Marks campaign Act `act` (`1..=5`) cleared and unlocks `act + 1` (up to Act 5).
+    pub fn mark_act_cleared(&mut self, act: u8) {
+        if !(1..=5).contains(&act) {
+            return;
+        }
+        if !self.cleared_acts.contains(&act) {
+            self.cleared_acts.push(act);
+            self.cleared_acts.sort_unstable();
+        }
+        self.highest_unlocked_act = self.highest_unlocked_act.max((act + 1).min(5));
     }
 
     /// Applies rewards, stage unlocks, oscillator/drum/palette unlocks, and best rank records for
@@ -252,14 +287,15 @@ impl SaveProfile {
             }
         }
 
-        if zone == Act1ZoneId::Stage8SubstationBoss
-            && !self.unlocked_palettes.contains(&AoiPaletteId::SodiumIndustrial)
-        {
-            self.unlocked_palettes.push(AoiPaletteId::SodiumIndustrial);
-            announcements.push(format!(
-                "Unlocked Jacket Palette: {}",
-                AoiPaletteId::SodiumIndustrial.name()
-            ));
+        if zone == Act1ZoneId::Stage8SubstationBoss {
+            self.mark_act_cleared(1);
+            if !self.unlocked_palettes.contains(&AoiPaletteId::SodiumIndustrial) {
+                self.unlocked_palettes.push(AoiPaletteId::SodiumIndustrial);
+                announcements.push(format!(
+                    "Unlocked Jacket Palette: {}",
+                    AoiPaletteId::SodiumIndustrial.name()
+                ));
+            }
         }
 
         if reward.unlocks_b_side && !self.b_side_unlocked {

@@ -2,6 +2,7 @@
 //! Act I 8-Stage progression, settings, and persistent save profiles.
 
 pub mod beat;
+pub mod campaign;
 pub mod level;
 pub mod patch;
 pub mod save;
@@ -13,11 +14,14 @@ pub use beat::{
     BeatGrooveTier, BeatPattern, DrumInstrument, StepVelocity, BEAT_BARS, BEAT_TOTAL_STEPS,
     STEPS_PER_BAR,
 };
+pub use campaign::{ActId, ActInfo, ChannelId};
 pub use level::{
-    BiomeKind, CampaignManifest, CratePlacement, EnemyBaseStats, EnemyCatalog, EnemySpawnSpec,
-    LevelDefinition, LevelRegistry, ObstacleKind, ObstaclePlacement, OwnedDialogueBeat,
-    PickupPlacement, PylonPlacement, RailSurgeConfig, StudioMarkers, SupplyDropKind,
-    WaveDefinition,
+    BeatPlatformKind, BeatPlatformSpec, BeatSubdiv, BiomeKind, CampaignManifest, CratePlacement,
+    EnemyBaseStats, EnemyBehaviorSpec, EnemyCatalog, EnemySpawnSpec, LadderSpec, LevelDefinition,
+    LevelRegistry, ObstacleKind, ObstaclePlacement, OwnedDialogueBeat, PadZoneKind, PadZoneSpec,
+    ParallaxTheme, PickupPlacement, PlatformKind, PlatformSpec, PylonPlacement, RailSurgeConfig,
+    SpectrumBandTarget, SpectrumGateSpec, StagePerspective, StudioMarkers, SupplyDropKind,
+    VistaZoneSpec, WaveDefinition, WorldRect,
 };
 pub use patch::{
     ArpMode, EnvelopeConfig, EuclideanConfig, FilterConfig, FxNode, GroovePreset, LfoConfig,
@@ -488,7 +492,10 @@ mod tests {
             "Expected workspace assets/config/enemies.ron and assets/levels/*.level.ron to load from disk"
         );
         assert_eq!(reg.enemies.enemies.len(), 11);
-        assert_eq!(reg.levels.len(), 10);
+        assert_eq!(reg.levels.len(), 11);
+        assert!(reg
+            .level_for_zone(Act1ZoneId::AnechoicChamber)
+            .is_some());
 
         // Verify all zones have a matching LevelDefinition with exact BPM and waves
         for stage in Act1ZoneId::ALL_STAGES {
@@ -603,5 +610,170 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn five_act_metadata_channel_ids_and_save_unlock_chain() {
+        assert_eq!(ChannelId::ALL.len(), 8);
+        assert_eq!(ChannelId::ACT1_ACTIVE.len(), 4);
+        for (idx, ch) in ChannelId::ALL.iter().enumerate() {
+            assert_eq!(ChannelId::from_index(idx), Some(*ch));
+            assert_eq!(ch.key_digit(), (idx + 1) as u8);
+            assert_eq!(ch.is_reserved(), idx >= 4);
+            assert!(!ch.label().is_empty());
+            assert!(!ch.role_label().is_empty());
+        }
+        assert_eq!(ChannelId::from_index(8), None);
+
+        assert_eq!(ActInfo::ALL.len(), 5);
+        assert!(ActId::Act1.info().is_playable);
+        for act in [ActId::Act2, ActId::Act3, ActId::Act4, ActId::Act5] {
+            assert!(!act.info().is_playable);
+            assert!(!act.info().boss_name.is_empty());
+            assert!(!act.info().reserved_stem_teaser.is_empty());
+        }
+
+        // Anechoic Chamber metadata checks
+        let anechoic = Act1ZoneId::AnechoicChamber;
+        assert!(anechoic.is_anechoic_chamber());
+        assert!(!anechoic.is_combat_stage());
+        assert!(anechoic.is_studio_or_sandbox());
+        assert_eq!(anechoic.rain_level(), 0.0);
+        let prof = anechoic.audio_profile();
+        assert!((prof.bpm - 124.0).abs() < 0.01);
+        assert_eq!(prof.root_midi, 40); // E2
+        assert_eq!(prof.scale, DarkScale::Hirajoshi);
+
+        // SaveProfile backwards compatibility (old RON missing act/channel fields)
+        let legacy_save_ron = r#"(
+            highest_unlocked_stage: 3,
+            cleared_stages: [1, 2],
+            signal_shards: 250,
+        )"#;
+        let mut legacy_profile: SaveProfile =
+            ron::from_str(legacy_save_ron).expect("legacy SaveProfile must deserialize");
+        assert_eq!(legacy_profile.highest_unlocked_act, 1);
+        assert!(legacy_profile.cleared_acts.is_empty());
+        assert_eq!(legacy_profile.default_channel_mask, 0b0000_1111);
+        assert!(legacy_profile.is_act_unlocked(1));
+        assert!(!legacy_profile.is_act_unlocked(2));
+
+        // Clearing Stage 8 automatically calls mark_act_cleared(1) -> unlocks Act 2
+        let _ = legacy_profile.apply_stage_clear(
+            Act1ZoneId::Stage8SubstationBoss,
+            StageRankRecord {
+                rank: StageRank::A,
+                best_time_secs: 110.0,
+                beat_accuracy_pct: 84.0,
+                parries: 3,
+                damage_taken: 24.0,
+            },
+        );
+        assert!(legacy_profile.cleared_acts.contains(&1));
+        assert_eq!(legacy_profile.highest_unlocked_act, 2);
+        assert!(legacy_profile.is_act_unlocked(2));
+        assert!(!legacy_profile.is_act_unlocked(3));
+
+        // Explicit 5-Act unlock chain caps cleanly at Act 5
+        for act in 2..=5 {
+            legacy_profile.mark_act_cleared(act);
+        }
+        assert_eq!(legacy_profile.cleared_acts, vec![1, 2, 3, 4, 5]);
+        assert_eq!(legacy_profile.highest_unlocked_act, 5);
+        assert!(legacy_profile.is_act_unlocked(5));
+    }
+
+    #[test]
+    fn side_scroll_25d_level_definition_ron_roundtrip_and_validation() {
+        let r1 = WorldRect::new([0.0, 0.0], [10.0, 4.0]);
+        let r2 = WorldRect::new([8.0, 2.0], [14.0, 6.0]);
+        let r3 = WorldRect::new([20.0, 0.0], [24.0, 2.0]);
+        assert!((r1.width() - 10.0).abs() < 1e-5);
+        assert!((r1.height() - 4.0).abs() < 1e-5);
+        assert_eq!(r1.center(), [5.0, 2.0]);
+        assert!(r1.contains_point(glam::Vec2::new(5.0, 2.0)));
+        assert!(!r1.contains_point(glam::Vec2::new(12.0, 2.0)));
+        assert!(r1.intersects(&r2));
+        assert!(!r1.intersects(&r3));
+
+        let mut level = LevelRegistry::load_from_disk_or_embedded()
+            .level_for_zone(Act1ZoneId::Stage1SpaetiRain)
+            .expect("Stage 1 present")
+            .clone();
+        level.perspective = StagePerspective::SideScroll25D;
+        level.parallax_theme = ParallaxTheme::UBahnTunnel;
+        level.camera_bounds = Some(WorldRect::new([-10.0, -5.0], [140.0, 45.0]));
+        level.gravity = 34.0;
+        level.initial_channel_mask = 0b0000_1111;
+        level.platforms.push(PlatformSpec {
+            rect: WorldRect::new([0.0, -1.0], [20.0, 0.0]),
+            kind: PlatformKind::SolidBlock,
+            depth_z: 0.0,
+            end_offset: [0.0, 0.0],
+            cycle_bars: 4,
+        });
+        level.ladders.push(LadderSpec {
+            x: 12.0,
+            y_min: 0.0,
+            y_max: 8.0,
+            width: 1.2,
+        });
+        level.beat_platforms.push(BeatPlatformSpec {
+            rect: WorldRect::new([14.0, 4.0], [18.0, 4.5]),
+            kind: BeatPlatformKind::KickPiston,
+            active_beats_mask: 0b0000_0101,
+            subdivision: BeatSubdiv::Quarter,
+            piston_lift: 3.5,
+            one_way: true,
+        });
+        level.pad_zones.push(PadZoneSpec {
+            rect: WorldRect::new([22.0, 0.0], [26.0, 6.0]),
+            kind: PadZoneKind::ThermalUpdraft,
+            lift_force: 24.0,
+            min_cutoff_hz: 600.0,
+        });
+        level.spectrum_gates.push(SpectrumGateSpec {
+            rect: WorldRect::new([30.0, 0.0], [31.5, 5.0]),
+            target_band: SpectrumBandTarget::MasteredFlow,
+            min_threshold: 0.35,
+            max_threshold: Some(0.85),
+            sustain_secs: 0.8,
+            stay_open_once_breached: true,
+            label: "FLOW LOCK".to_string(),
+        });
+        level.vista_zones.push(VistaZoneSpec {
+            trigger_rect: WorldRect::new([40.0, 0.0], [52.0, 12.0]),
+            zoom_scale: 0.62,
+        });
+        level.waves[0].trigger_bounds = Some(WorldRect::new([5.0, -2.0], [25.0, 10.0]));
+        level.waves[0].enemies[0].behavior = EnemyBehaviorSpec::Patrol {
+            min_x: 6.0,
+            max_x: 16.0,
+        };
+
+        let ron_str = level.try_to_ron_pretty().expect("serialize 2.5D level");
+        let parsed = LevelDefinition::from_ron_str(&ron_str).expect("parse & validate 2.5D level");
+        assert_eq!(level, parsed);
+
+        // Validation rejects invalid gravity, empty beat mask, bad ladder, and out-of-range vista zoom
+        let mut bad_grav = level.clone();
+        bad_grav.gravity = 150.0;
+        assert!(bad_grav.validate().is_err());
+
+        let mut bad_beat = level.clone();
+        bad_beat.beat_platforms[0].active_beats_mask = 0;
+        assert!(bad_beat.validate().is_err());
+
+        let mut bad_ladder = level.clone();
+        bad_ladder.ladders[0].width = 0.05;
+        assert!(bad_ladder.validate().is_err());
+
+        let mut bad_vista = level.clone();
+        bad_vista.vista_zones[0].zoom_scale = 0.1;
+        assert!(bad_vista.validate().is_err());
+
+        let mut bad_gate = level;
+        bad_gate.spectrum_gates[0].min_threshold = 2.0;
+        assert!(bad_gate.validate().is_err());
     }
 }

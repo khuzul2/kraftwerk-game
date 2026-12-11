@@ -200,10 +200,12 @@ mod tests {
         assert_eq!(session.ui_state.app_screen, AppScreen::MainMenu);
         assert_eq!(session.world.zone(), Act1ZoneId::Stage1SpaetiRain);
 
-        // Continue into Neukölln WG Studio
+        // Continue into Neukölln WG Studio (unobstructed Fixed 2D room by default; [B] opens DAW)
         session.apply_ui_actions(vec![UiAction::ContinueCampaign]);
         assert_eq!(session.ui_state.app_screen, AppScreen::InGame);
         assert_eq!(session.world.zone(), Act1ZoneId::NeukoellnWgStudio);
+        assert!(!session.ui_state.workbench_open);
+        session.apply_ui_actions(vec![UiAction::ToggleStudioConsole]);
         assert!(session.ui_state.workbench_open);
 
         // Update 4-bar Beat & fire Soundcheck Dummy
@@ -216,7 +218,7 @@ mod tests {
         assert_eq!(session.world.save_profile().beat.name, electro.name);
 
         for _ in 0..30 {
-            let _ = session.step_frame(1.0 / 60.0, Vec2::new(1280.0, 720.0), false);
+            let _ = session.step_frame(1.0 / 60.0, Vec2::new(1280.0, 720.0), false, false);
         }
         assert!(session.world.snapshot().soundcheck.total_hits > 0);
 
@@ -264,13 +266,13 @@ mod tests {
         session
             .input
             .handle_key_event(PhysicalKey::Code(KeyCode::Escape), ElementState::Pressed, false);
-        let _ = session.step_frame(1.0 / 60.0, Vec2::new(1280.0, 720.0), false);
+        let _ = session.step_frame(1.0 / 60.0, Vec2::new(1280.0, 720.0), false, false);
         assert_eq!(session.ui_state.app_screen, AppScreen::Paused);
 
         session
             .input
             .handle_key_event(PhysicalKey::Code(KeyCode::Space), ElementState::Pressed, false);
-        let _ = session.step_frame(1.0 / 60.0, Vec2::new(1280.0, 720.0), false);
+        let _ = session.step_frame(1.0 / 60.0, Vec2::new(1280.0, 720.0), false, false);
 
         session
             .input
@@ -278,7 +280,7 @@ mod tests {
         session
             .input
             .handle_key_event(PhysicalKey::Code(KeyCode::Escape), ElementState::Pressed, false);
-        let _ = session.step_frame(1.0 / 60.0, Vec2::new(1280.0, 720.0), false);
+        let _ = session.step_frame(1.0 / 60.0, Vec2::new(1280.0, 720.0), false, false);
         assert_eq!(session.ui_state.app_screen, AppScreen::InGame);
         assert!(!session.world.snapshot().player.is_dashing);
 
@@ -344,6 +346,8 @@ mod tests {
         let mut session = KraftwerkSession::new_ephemeral().expect("ephemeral session init");
         session.apply_ui_actions(vec![UiAction::ContinueCampaign]);
         assert!(session.world.is_in_studio());
+        assert!(!session.ui_state.workbench_open);
+        session.apply_ui_actions(vec![UiAction::ToggleStudioConsole]);
         assert!(session.ui_state.workbench_open);
         assert_eq!(session.ui_state.daw.track, DawTrack::Drums);
         assert!(!session.world.snapshot().studio_preview_playing);
@@ -352,22 +356,30 @@ mod tests {
         session
             .input
             .handle_key_event(PhysicalKey::Code(KeyCode::Space), ElementState::Pressed, false);
-        let _ = session.step_frame(1.0 / 60.0, Vec2::new(1280.0, 720.0), false);
+        let _ = session.step_frame(1.0 / 60.0, Vec2::new(1280.0, 720.0), false, false);
         assert!(session.world.snapshot().studio_preview_playing);
         assert!(!session.world.snapshot().player.is_dashing);
 
-        // Pressing 2 switches to Synth Track 2 (index 1); pressing 0 switches back to Drums
+        // Pressing 1 switches to Synth Track 1 Lead (slot 1); pressing 2 switches to Synth Track 2 Bass (slot 0);
+        // pressing 0 switches back to Drums
         session
             .input
-            .handle_key_event(PhysicalKey::Code(KeyCode::Digit2), ElementState::Pressed, false);
-        let _ = session.step_frame(1.0 / 60.0, Vec2::new(1280.0, 720.0), false);
+            .handle_key_event(PhysicalKey::Code(KeyCode::Digit1), ElementState::Pressed, false);
+        let _ = session.step_frame(1.0 / 60.0, Vec2::new(1280.0, 720.0), false, false);
         assert_eq!(session.ui_state.daw.track, DawTrack::Synth(1));
         assert_eq!(session.ui_state.selected_slot, 1);
 
         session
             .input
+            .handle_key_event(PhysicalKey::Code(KeyCode::Digit2), ElementState::Pressed, false);
+        let _ = session.step_frame(1.0 / 60.0, Vec2::new(1280.0, 720.0), false, false);
+        assert_eq!(session.ui_state.daw.track, DawTrack::Synth(0));
+        assert_eq!(session.ui_state.selected_slot, 0);
+
+        session
+            .input
             .handle_key_event(PhysicalKey::Code(KeyCode::Digit0), ElementState::Pressed, false);
-        let _ = session.step_frame(1.0 / 60.0, Vec2::new(1280.0, 720.0), false);
+        let _ = session.step_frame(1.0 / 60.0, Vec2::new(1280.0, 720.0), false, false);
         assert_eq!(session.ui_state.daw.track, DawTrack::Drums);
 
         // Pressing Space again stops studio preview
@@ -377,7 +389,7 @@ mod tests {
         session
             .input
             .handle_key_event(PhysicalKey::Code(KeyCode::Space), ElementState::Pressed, false);
-        let _ = session.step_frame(1.0 / 60.0, Vec2::new(1280.0, 720.0), false);
+        let _ = session.step_frame(1.0 / 60.0, Vec2::new(1280.0, 720.0), false, false);
         assert!(!session.world.snapshot().studio_preview_playing);
 
         // AuditionDrum & AuditionSynthNote dispatch cleanly without panic
@@ -481,5 +493,46 @@ mod tests {
         assert_eq!(pretty_patch_name("Act1_Rain_Glass_Pad"), "Rain Glass Pad");
         assert_eq!(pretty_patch_name("Act1_Transient_Square"), "Transient Square");
         assert_eq!(pretty_patch_name("Phrygian_303_Venom"), "Phrygian 303 Venom");
+    }
+
+    #[test]
+    fn sidescroll_controls_and_anechoic_hot_edit_daw_flow() {
+        let mut session = KraftwerkSession::new_ephemeral().expect("ephemeral session init");
+        session.apply_ui_actions(vec![UiAction::EnterAnechoicChamber]);
+        assert_eq!(session.world.zone(), Act1ZoneId::AnechoicChamber);
+        assert!(session.world.is_in_studio());
+        assert!(!session.ui_state.workbench_open);
+        assert!(session.world.snapshot().sidescroll.is_some());
+
+        // [B] toggles Hot-Edit DAW inside Anechoic Chamber
+        session
+            .input
+            .handle_key_event(PhysicalKey::Code(KeyCode::KeyB), ElementState::Pressed, false);
+        let _ = session.step_frame(1.0 / 60.0, Vec2::new(1280.0, 720.0), false, false);
+        assert!(session.ui_state.workbench_open);
+
+        session
+            .input
+            .handle_key_event(PhysicalKey::Code(KeyCode::KeyB), ElementState::Released, false);
+        session
+            .input
+            .handle_key_event(PhysicalKey::Code(KeyCode::KeyB), ElementState::Pressed, false);
+        let _ = session.step_frame(1.0 / 60.0, Vec2::new(1280.0, 720.0), false, false);
+        assert!(!session.ui_state.workbench_open);
+
+        // Side-scroll controls: Space jump, Shift dash, Z/2 channel toggles
+        session
+            .input
+            .handle_key_event(PhysicalKey::Code(KeyCode::Space), ElementState::Pressed, false);
+        session
+            .input
+            .handle_key_event(PhysicalKey::Code(KeyCode::KeyZ), ElementState::Pressed, false);
+        let _ = session.step_frame(1.0 / 60.0, Vec2::new(1280.0, 720.0), false, false);
+        let snap = session.world.snapshot();
+        assert!(snap.player.vel.y > 5.0, "Space must jump in 2.5D Anechoic Chamber");
+        assert!(
+            !snap.spectrum.channel_active[0],
+            "Z / Digit1 must toggle Lead channel mute"
+        );
     }
 }

@@ -793,7 +793,7 @@ impl PatchCartridge {
                     attack_ms: 130.0,
                     decay_ms: 460.0,
                     sustain_level: 0.72,
-                    release_ms: 340.0,
+                    release_ms: 950.0,
                 },
                 lfo: LfoConfig {
                     rate_hz: 0.9,

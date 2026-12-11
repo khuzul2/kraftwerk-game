@@ -29,6 +29,12 @@ pub struct AudioTelemetry {
     pub high_energy: f32,
     /// Per-slot live VU amplitude (`0.0..=1.0`) for Aoi's jacket / Portable Rack meters.
     pub slot_envelopes: [f32; 4],
+    /// Percussive / Drum Machine RMS energy (`0.0..=1.0`).
+    pub beat_energy: f32,
+    /// Harmonic Pad bus RMS energy (`0.0..=1.0`).
+    pub pad_energy: f32,
+    /// Per-channel RMS energy for Stems `1–4` (`[Lead, Bass, Pads, Beat]`, `0.0..=1.0`).
+    pub channel_rms: [f32; 4],
 }
 
 impl Default for AudioTelemetry {
@@ -42,6 +48,9 @@ impl Default for AudioTelemetry {
             mid_energy: 0.0,
             high_energy: 0.0,
             slot_envelopes: [0.0; 4],
+            beat_energy: 0.0,
+            pad_energy: 0.0,
+            channel_rms: [0.0; 4],
         }
     }
 }

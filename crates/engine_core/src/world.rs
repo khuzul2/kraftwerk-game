@@ -2,10 +2,11 @@
 
 use bevy_ecs::prelude::*;
 use game_data::{
-    Act1ZoneId, AoiAnimState, AoiExpression, AoiPaletteId, BeatPattern, BiomeKind,
-    DistrictAudioProfile, EnemyKind, EnemySpawnSpec, GameSettings, LevelDefinition, LevelRegistry,
-    MacroControls, PatchCartridge, SaveProfile, SlotType, StageRank, StageRankRecord, SynthEngine,
-    Waveform,
+    Act1ZoneId, AoiAnimState, AoiExpression, AoiPaletteId, BeatPattern, BeatPlatformKind, BiomeKind,
+    DistrictAudioProfile, EnemyBehaviorSpec, EnemyKind, EnemySpawnSpec, GameSettings, LadderSpec,
+    LevelDefinition, LevelRegistry, MacroControls, PadZoneKind, ParallaxTheme, PatchCartridge,
+    PlatformKind, SaveProfile, SlotType, SpectrumBandTarget, StagePerspective, StageRank,
+    StageRankRecord, SynthEngine, Waveform, WaveformKind, WorldRect,
 };
 pub use game_data::{ObstacleKind, SupplyDropKind};
 use glam::Vec2;
@@ -16,12 +17,27 @@ use crate::beat_engine::{BeatEngine, BeatModifiers, BeatPulseEvents};
 use crate::clock::{BeatQuality, MasterClock, SIM_DT};
 use crate::physics_compiler::CompiledPatchStats;
 use crate::sequencer::SlotSequencer;
+use crate::sidescroll_sim::{
+    self, evaluate_bass_guard_on_hazard, point_to_player_body_distance, solid_blocks_projectile,
+    step_beat_and_world_mechanics, step_sidescroll_enemy_motion, step_sidescroll_player,
+    step_spatial_wave_triggers, SideScrollState,
+};
 
 const PLAYER_BASE_SPEED: f32 = 6.8;
 const PLAYER_DASH_SPEED: f32 = 17.5;
-const BASE_POLYPHONY_BUDGET: f32 = 16.0;
-const HALF_TIME_DURATION_SECS: f32 = 8.0;
-const NOISE_GATE_THRESHOLD: f32 = 32.0;
+pub(crate) const BASE_POLYPHONY_BUDGET: f32 = 16.0;
+pub(crate) const HALF_TIME_DURATION_SECS: f32 = 8.0;
+pub(crate) const NOISE_GATE_THRESHOLD: f32 = 32.0;
+
+#[inline]
+pub(crate) const fn slot_to_channel(slot: usize) -> usize {
+    match slot {
+        0 => 1, // SubBass -> Channel 2 (Bass)
+        1 => 0, // LeadArp -> Channel 1 (Lead)
+        2 => 2, // PadTexture -> Channel 3 (Pads)
+        _ => 3, // PercTrigger -> Channel 4 (Beat)
+    }
+}
 
 /// Per-tick deterministic input snapshot passed from `app_runner` or tests.
 #[derive(Debug, Clone, Default)]
@@ -37,77 +53,85 @@ pub struct SimInput {
     pub workbench_open: bool,
     pub macro_cutoff_delta: f32,
     pub macro_drive_delta: f32,
+    pub channel_toggle_pressed: [bool; 8],
+    pub jump_pressed: bool,
+    pub jump_held: bool,
+    pub climb_axis: f32,
+    pub bass_guard_held: bool,
 }
 
 #[derive(Component, Debug, Clone, Copy)]
-struct SimId(u64);
+pub(crate) struct SimId(pub(crate) u64);
 
 #[derive(Component, Debug, Clone)]
-struct Player {
-    pos: Vec2,
-    vel: Vec2,
-    aim_dir: Vec2,
-    hp: f32,
-    max_hp: f32,
-    voice_heat: f32,
-    overheated_ticks: u16,
-    crowd_resonance: f32,
-    polyphony_used: f32,
-    harmonic_lock_active: bool,
-    dash_cooldown_ticks: u16,
-    dash_active_ticks: u16,
-    dash_dir: Vec2,
-    invuln_ticks: u16,
-    parry_window_ticks: u16,
-    anim_state: AoiAnimState,
-    anim_timer_ticks: u16,
-    expression: AoiExpression,
-    hit_flash_ticks: u16,
-    charge_slot: Option<usize>,
-    charge_ticks_remaining: u16,
-    charge_total_ticks: u16,
-    charge_beat_quality: BeatQuality,
+pub(crate) struct Player {
+    pub(crate) pos: Vec2,
+    pub(crate) vel: Vec2,
+    pub(crate) aim_dir: Vec2,
+    pub(crate) hp: f32,
+    pub(crate) max_hp: f32,
+    pub(crate) voice_heat: f32,
+    pub(crate) overheated_ticks: u16,
+    pub(crate) crowd_resonance: f32,
+    pub(crate) polyphony_used: f32,
+    pub(crate) harmonic_lock_active: bool,
+    pub(crate) dash_cooldown_ticks: u16,
+    pub(crate) dash_active_ticks: u16,
+    pub(crate) dash_dir: Vec2,
+    pub(crate) invuln_ticks: u16,
+    pub(crate) parry_window_ticks: u16,
+    pub(crate) anim_state: AoiAnimState,
+    pub(crate) anim_timer_ticks: u16,
+    pub(crate) expression: AoiExpression,
+    pub(crate) hit_flash_ticks: u16,
+    pub(crate) charge_slot: Option<usize>,
+    pub(crate) charge_ticks_remaining: u16,
+    pub(crate) charge_total_ticks: u16,
+    pub(crate) charge_beat_quality: BeatQuality,
 }
 
 #[derive(Component, Debug, Clone)]
-struct Enemy {
-    kind: EnemyKind,
-    pos: Vec2,
-    vel: Vec2,
-    radius: f32,
-    hp: f32,
-    max_hp: f32,
-    shield: f32,
-    max_shield: f32,
-    gate_threshold: f32,
-    gate_breached: bool,
-    gate_breach_ticks: u16,
-    poise: f32,
-    max_poise: f32,
-    move_speed: f32,
-    attack_damage: f32,
-    attack_cooldown_ticks: u16,
-    speed_mult: f32,
-    shard_drop: u32,
-    stagger_ticks: u16,
-    boss_phase: u8,
-    telegraph_ticks: u16,
-    telegraph_max_ticks: u16,
-    telegraph_accum: f32,
-    action_cooldown_ticks: u16,
-    cooldown_accum: f32,
-    hit_flash_ticks: u16,
-    phase_shift_accum: f32,
-    tethered_shielded: bool,
-    feedback_heal_count: u8,
-    dummy_reset_ticks: u16,
+pub(crate) struct Enemy {
+    pub(crate) kind: EnemyKind,
+    pub(crate) pos: Vec2,
+    pub(crate) vel: Vec2,
+    pub(crate) radius: f32,
+    pub(crate) hp: f32,
+    pub(crate) max_hp: f32,
+    pub(crate) shield: f32,
+    pub(crate) max_shield: f32,
+    pub(crate) gate_threshold: f32,
+    pub(crate) gate_breached: bool,
+    pub(crate) gate_breach_ticks: u16,
+    pub(crate) poise: f32,
+    pub(crate) max_poise: f32,
+    pub(crate) move_speed: f32,
+    pub(crate) attack_damage: f32,
+    pub(crate) attack_cooldown_ticks: u16,
+    pub(crate) speed_mult: f32,
+    pub(crate) shard_drop: u32,
+    pub(crate) stagger_ticks: u16,
+    pub(crate) boss_phase: u8,
+    pub(crate) telegraph_ticks: u16,
+    pub(crate) telegraph_max_ticks: u16,
+    pub(crate) telegraph_accum: f32,
+    pub(crate) action_cooldown_ticks: u16,
+    pub(crate) cooldown_accum: f32,
+    pub(crate) hit_flash_ticks: u16,
+    pub(crate) phase_shift_accum: f32,
+    pub(crate) tethered_shielded: bool,
+    pub(crate) feedback_heal_count: u8,
+    pub(crate) dummy_reset_ticks: u16,
+    pub(crate) behavior: EnemyBehaviorSpec,
+    pub(crate) spawn_pos: Vec2,
+    pub(crate) patrol_dir: f32,
 }
 
 #[derive(Component, Debug, Clone)]
-struct ActiveAttack {
+pub(crate) struct ActiveAttack {
     slot: usize,
     is_radial_wave: bool,
-    polyphony_cost: f32,
+    pub(crate) polyphony_cost: f32,
     waveform: Waveform,
     cutoff_hz: f32,
     release_ms: f32,
@@ -179,14 +203,14 @@ struct SlideRibbon {
 }
 
 #[derive(Component, Debug, Clone)]
-struct PadField {
-    center: Vec2,
-    radius: f32,
-    polyphony_cost: f32,
-    ticks_remaining: u16,
-    max_ticks: u16,
-    stroke_rgba: [u8; 4],
-    emissive_rgba: [u8; 4],
+pub(crate) struct PadField {
+    pub(crate) center: Vec2,
+    pub(crate) radius: f32,
+    pub(crate) polyphony_cost: f32,
+    pub(crate) ticks_remaining: u16,
+    pub(crate) max_ticks: u16,
+    pub(crate) stroke_rgba: [u8; 4],
+    pub(crate) emissive_rgba: [u8; 4],
 }
 
 /// Solid circle obstacle that pushes player & enemies smoothly and blocks enemy bolts.
@@ -299,34 +323,34 @@ pub struct StageClearSummary {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct PendingHit {
-    attack_sim_id: u64,
-    enemy_id: u64,
-    waveform: Waveform,
-    cutoff_hz: f32,
-    release_ms: f32,
-    damage: f32,
-    poise_damage: f32,
-    shield_break_mult: f32,
-    armor_shred: f32,
-    threshold_power: f32,
-    impulse: Vec2,
-    accent: bool,
+pub(crate) struct PendingHit {
+    pub(crate) attack_sim_id: u64,
+    pub(crate) enemy_id: u64,
+    pub(crate) waveform: Waveform,
+    pub(crate) cutoff_hz: f32,
+    pub(crate) release_ms: f32,
+    pub(crate) damage: f32,
+    pub(crate) poise_damage: f32,
+    pub(crate) shield_break_mult: f32,
+    pub(crate) armor_shred: f32,
+    pub(crate) threshold_power: f32,
+    pub(crate) impulse: Vec2,
+    pub(crate) accent: bool,
 }
 
 #[derive(Debug, Clone)]
-struct DelayedEcho {
+pub(crate) struct DelayedEcho {
     trigger_at_tick: u64,
     slot: usize,
     origin: Vec2,
     dir: Vec2,
-    stats: CompiledPatchStats,
+    pub(crate) stats: CompiledPatchStats,
     damage_scale: f32,
     accent: bool,
 }
 
 #[derive(Debug, Clone)]
-struct FloatingTextItem {
+pub(crate) struct FloatingTextItem {
     id: u64,
     pos: Vec2,
     text: String,
@@ -335,7 +359,7 @@ struct FloatingTextItem {
 }
 
 #[derive(Debug, Clone)]
-struct SoundcheckHit {
+pub(crate) struct SoundcheckHit {
     tick: u64,
     damage: f32,
     poise_damage: f32,
@@ -354,15 +378,15 @@ pub struct SoundcheckTelemetry {
 }
 
 #[derive(Resource, Debug, Clone)]
-struct RackState {
-    banks: [[PatchCartridge; 4]; 3],
-    inventory: Vec<PatchCartridge>,
-    active_bank: usize,
-    compiled: [CompiledPatchStats; 4],
-    sequencers: [SlotSequencer; 4],
-    last_shot_end: [Option<(Vec2, u64)>; 4],
-    slot_cooldown_ticks: [u16; 4],
-    last_midi_notes: [u8; 4],
+pub(crate) struct RackState {
+    pub(crate) banks: [[PatchCartridge; 4]; 3],
+    pub(crate) inventory: Vec<PatchCartridge>,
+    pub(crate) active_bank: usize,
+    pub(crate) compiled: [CompiledPatchStats; 4],
+    pub(crate) sequencers: [SlotSequencer; 4],
+    pub(crate) last_shot_end: [Option<(Vec2, u64)>; 4],
+    pub(crate) slot_cooldown_ticks: [u16; 4],
+    pub(crate) last_midi_notes: [u8; 4],
 }
 
 impl RackState {
@@ -408,53 +432,59 @@ impl RackState {
 }
 
 #[derive(Resource, Debug, Clone)]
-struct SimState {
-    next_id: u64,
-    zone: Act1ZoneId,
-    wave_index: u8,
-    total_waves: u8,
-    arena_half_size: Vec2,
-    portal_pos: Option<Vec2>,
-    portal_open: bool,
-    workbench_pos: Option<Vec2>,
-    eviction_notice_pos: Option<Vec2>,
-    workbench_open: bool,
-    dialogue_index: usize,
-    zone_ticks: u64,
-    delayed_echoes: Vec<DelayedEcho>,
-    floating_texts: Vec<FloatingTextItem>,
-    visual_events: Vec<VisualEvent>,
-    soundcheck_hits: Vec<SoundcheckHit>,
-    soundcheck_total_hits: u32,
-    soundcheck_last_dmg: f32,
-    soundcheck_last_poise: f32,
-    soundcheck_last_threshold: f32,
-    soundcheck_mode: game_data::SoundcheckMode,
-    collected_indices: Vec<usize>,
-    profile: SaveProfile,
-    settings: GameSettings,
-    beat_engine: BeatEngine,
-    studio_preview_playing: bool,
-    studio_preview_slot: usize,
-    studio_audition_stage: Act1ZoneId,
-    stage_on_beat_shots: u32,
-    stage_total_shots: u32,
-    stage_parries: u32,
-    stage_damage_taken: f32,
-    stage_shards_collected: u32,
-    stage_cleared: bool,
-    stage_clear_summary: Option<StageClearSummary>,
-    rail_surge: Option<RailSurgeSnapshot>,
-    rail_damage_cooldown_ticks: u16,
-    phase_tethers: Vec<PhaseTetherSnapshot>,
-    boss_tower_crash_done: bool,
-    level_registry: LevelRegistry,
-    active_level: Option<LevelDefinition>,
-    is_custom_level: bool,
+pub(crate) struct SimState {
+    pub(crate) next_id: u64,
+    pub(crate) zone: Act1ZoneId,
+    pub(crate) wave_index: u8,
+    pub(crate) total_waves: u8,
+    pub(crate) arena_half_size: Vec2,
+    pub(crate) portal_pos: Option<Vec2>,
+    pub(crate) portal_open: bool,
+    pub(crate) workbench_pos: Option<Vec2>,
+    pub(crate) eviction_notice_pos: Option<Vec2>,
+    pub(crate) workbench_open: bool,
+    pub(crate) dialogue_index: usize,
+    pub(crate) zone_ticks: u64,
+    pub(crate) delayed_echoes: Vec<DelayedEcho>,
+    pub(crate) floating_texts: Vec<FloatingTextItem>,
+    pub(crate) visual_events: Vec<VisualEvent>,
+    pub(crate) soundcheck_hits: Vec<SoundcheckHit>,
+    pub(crate) soundcheck_total_hits: u32,
+    pub(crate) soundcheck_last_dmg: f32,
+    pub(crate) soundcheck_last_poise: f32,
+    pub(crate) soundcheck_last_threshold: f32,
+    pub(crate) soundcheck_mode: game_data::SoundcheckMode,
+    pub(crate) collected_indices: Vec<usize>,
+    pub(crate) profile: SaveProfile,
+    pub(crate) settings: GameSettings,
+    pub(crate) beat_engine: BeatEngine,
+    pub(crate) studio_preview_playing: bool,
+    pub(crate) studio_preview_slot: usize,
+    pub(crate) studio_audition_stage: Act1ZoneId,
+    pub(crate) stage_on_beat_shots: u32,
+    pub(crate) stage_total_shots: u32,
+    pub(crate) stage_parries: u32,
+    pub(crate) stage_damage_taken: f32,
+    pub(crate) stage_shards_collected: u32,
+    pub(crate) stage_cleared: bool,
+    pub(crate) stage_clear_summary: Option<StageClearSummary>,
+    pub(crate) rail_surge: Option<RailSurgeSnapshot>,
+    pub(crate) rail_damage_cooldown_ticks: u16,
+    pub(crate) phase_tethers: Vec<PhaseTetherSnapshot>,
+    pub(crate) boss_tower_crash_done: bool,
+    pub(crate) level_registry: LevelRegistry,
+    pub(crate) active_level: Option<LevelDefinition>,
+    pub(crate) is_custom_level: bool,
+    pub(crate) spectrum: SpectrumState,
+    pub(crate) channel_env: [f32; 4],
+    pub(crate) drum_band_env: [f32; 3],
+    pub(crate) master_overload_timer: f32,
+    pub(crate) bass_off_cue_ticks: u16,
+    pub(crate) sandbox_respawn_ticks: u16,
 }
 
 impl SimState {
-    fn active_audio_profile(&self) -> DistrictAudioProfile {
+    pub(crate) fn active_audio_profile(&self) -> DistrictAudioProfile {
         if self.zone == Act1ZoneId::NeukoellnWgStudio && !self.is_custom_level {
             if let Some(lvl) = self.level_registry.level_for_zone(self.studio_audition_stage) {
                 return DistrictAudioProfile {
@@ -494,7 +524,7 @@ impl SimState {
 
     fn is_stage_unlocked(&self, zone: Act1ZoneId) -> bool {
         match zone {
-            Act1ZoneId::NeukoellnWgStudio => true,
+            Act1ZoneId::NeukoellnWgStudio | Act1ZoneId::AnechoicChamber => true,
             Act1ZoneId::BSideKottiUnderground => self.profile.b_side_unlocked,
             Act1ZoneId::Act1Victory => self.profile.cleared_stages.contains(&8),
             _ => zone
@@ -654,6 +684,125 @@ pub struct ClockSnapshot {
     pub is_half_time: bool,
 }
 
+/// Deterministic 120 Hz overall frequency mix balance state across Low / Mid / High bands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SpectralMixState {
+    #[default]
+    BreakdownStealth,
+    MasteredFlow,
+    LowMudClip,
+    MidBoxyClip,
+    HighShrillClip,
+    MasterOverload,
+}
+
+/// Deterministic 120 Hz 3-band overall frequency spectrum, channel stem mask, and DROP capacitor state.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpectrumState {
+    pub low: f32,
+    pub mid: f32,
+    pub high: f32,
+    pub total_energy: f32,
+    pub ambient_low: f32,
+    pub ambient_mid: f32,
+    pub ambient_high: f32,
+    pub mix_state: SpectralMixState,
+    pub channel_active: [bool; 8],
+    pub channel_levels: [f32; 4],
+    pub drop_capacitor_bars: f32,
+    pub drop_ready: bool,
+    pub drop_burst_timer: f32,
+    pub fuse_mute_timer: f32,
+    pub pad_release_tail_secs: f32,
+}
+
+impl Default for SpectrumState {
+    fn default() -> Self {
+        Self {
+            low: 0.0,
+            mid: 0.0,
+            high: 0.0,
+            total_energy: 0.0,
+            ambient_low: 0.0,
+            ambient_mid: 0.0,
+            ambient_high: 0.0,
+            mix_state: SpectralMixState::BreakdownStealth,
+            channel_active: [true, true, true, true, false, false, false, false],
+            channel_levels: [0.0; 4],
+            drop_capacitor_bars: 0.0,
+            drop_ready: false,
+            drop_burst_timer: 0.0,
+            fuse_mute_timer: 0.0,
+            pad_release_tail_secs: 0.0,
+        }
+    }
+}
+
+/// Live snapshot of a 2.5D side-scrolling platform.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlatformSnapshot {
+    pub rect: WorldRect,
+    pub kind: PlatformKind,
+    pub depth_z: f32,
+    pub broken: bool,
+}
+
+/// Live snapshot of a 4-bar Beat-synchronized platform.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BeatPlatformSnapshot {
+    pub rect: WorldRect,
+    pub kind: BeatPlatformKind,
+    pub active: bool,
+    pub frozen_by_mute: bool,
+    pub piston_offset_y: f32,
+    pub one_way: bool,
+}
+
+/// Live snapshot of a Channel 3 (`Pads`) acoustic traversal zone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PadZoneSnapshot {
+    pub rect: WorldRect,
+    pub kind: PadZoneKind,
+    pub active: bool,
+    pub tail_alpha: f32,
+}
+
+/// Live snapshot of a 3-band Spectrum Gate barrier.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpectrumGateSnapshot {
+    pub rect: WorldRect,
+    pub target_band: SpectrumBandTarget,
+    pub min_threshold: f32,
+    pub max_threshold: Option<f32>,
+    pub breach_progress: f32,
+    pub is_open: bool,
+    pub label: String,
+}
+
+/// Complete live 2.5D side-scrolling traversal and musical-world snapshot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SideScrollSnapshot {
+    pub perspective: StagePerspective,
+    pub parallax_theme: ParallaxTheme,
+    pub camera_bounds: Option<WorldRect>,
+    pub vista_zoom_target: f32,
+    pub player_grounded: bool,
+    pub player_facing: f32,
+    pub player_on_ladder: bool,
+    pub player_ledge_hanging: bool,
+    pub double_jump_ready: bool,
+    pub on_beat_jump_flash: f32,
+    pub off_beat_jump_flash: f32,
+    pub bass_guard_active: bool,
+    pub bass_guard_waveform: WaveformKind,
+    pub the_drop_flash: f32,
+    pub platforms: Vec<PlatformSnapshot>,
+    pub ladders: Vec<LadderSpec>,
+    pub beat_platforms: Vec<BeatPlatformSnapshot>,
+    pub pad_zones: Vec<PadZoneSnapshot>,
+    pub spectrum_gates: Vec<SpectrumGateSnapshot>,
+}
+
 /// Complete immutable snapshot consumed by `vector_render` and `anim_rig`.
 #[derive(Debug, Clone)]
 pub struct RenderSnapshot {
@@ -699,13 +848,15 @@ pub struct RenderSnapshot {
     pub highest_unlocked_stage: u8,
     pub b_side_unlocked: bool,
     pub stage_clear: Option<StageClearSummary>,
+    pub spectrum: SpectrumState,
+    pub sidescroll: Option<SideScrollSnapshot>,
 }
 
 /// Deterministic 120 Hz simulation world backed by `bevy_ecs::World`.
 pub struct GameWorld {
-    ecs: World,
-    clock: MasterClock,
-    pending_audio: Vec<AudioCommand>,
+    pub(crate) ecs: World,
+    pub(crate) clock: MasterClock,
+    pub(crate) pending_audio: Vec<AudioCommand>,
     cached_snapshot: RenderSnapshot,
 }
 
@@ -780,10 +931,17 @@ impl GameWorld {
             level_registry: registry,
             active_level: None,
             is_custom_level: false,
+            spectrum: SpectrumState::default(),
+            channel_env: [0.0; 4],
+            drum_band_env: [0.0; 3],
+            master_overload_timer: 0.0,
+            bass_off_cue_ticks: 0,
+            sandbox_respawn_ticks: 0,
         };
 
         ecs.insert_resource(rack);
         ecs.insert_resource(sim);
+        ecs.insert_resource(SideScrollState::default());
 
         ecs.spawn((
             SimId(0),
@@ -900,6 +1058,8 @@ impl GameWorld {
             highest_unlocked_stage: 1,
             b_side_unlocked: false,
             stage_clear: None,
+            spectrum: SpectrumState::default(),
+            sidescroll: None,
         };
 
         let mut world = Self {
@@ -965,7 +1125,19 @@ impl GameWorld {
 
     /// Returns true if Studio Lock-In currently allows editing Beat/Synths/Upgrades.
     pub fn is_in_studio(&self) -> bool {
-        self.ecs.resource::<SimState>().zone == Act1ZoneId::NeukoellnWgStudio
+        self.ecs.resource::<SimState>().zone.is_studio_or_sandbox()
+    }
+
+    /// Returns the packed 8-bit live channel mask (bits `0..3` active for Act I, `4..7` reserved `0`).
+    pub fn channel_mask(&self) -> u8 {
+        let ch = &self.ecs.resource::<SimState>().spectrum.channel_active;
+        let mut mask = 0u8;
+        for (i, &active) in ch.iter().enumerate() {
+            if active && i < 4 {
+                mask |= 1 << i;
+            }
+        }
+        mask
     }
 
     /// Replaces the cartridge in `slot` on the active Rack Bank (Studio Lock-In enforced!).
@@ -1321,7 +1493,11 @@ impl GameWorld {
             sim.zone_ticks += 1;
             sim.workbench_open = input.workbench_open;
             sim.rail_damage_cooldown_ticks = sim.rail_damage_cooldown_ticks.saturating_sub(1);
+            sim.bass_off_cue_ticks = sim.bass_off_cue_ticks.saturating_sub(1);
         }
+
+        // Live 1-8 Channel Stem Toggles, Pad Tail-Walk, and THE DROP Re-Entry Burst
+        self.step_channel_toggles_and_drop(input, &mut cmds);
 
         if was_half_time && !half_time {
             let (zone, profile, custom_combat) = {
@@ -1349,7 +1525,7 @@ impl GameWorld {
             let emit_pulse = {
                 let sim = self.ecs.resource::<SimState>();
                 sim.is_combat()
-                    || (sim.zone == Act1ZoneId::NeukoellnWgStudio && sim.studio_preview_playing)
+                    || (sim.zone.is_studio_or_sandbox() && sim.studio_preview_playing)
             };
             if emit_pulse {
                 cmds.push(AudioCommand::BackingPulse {
@@ -1369,37 +1545,72 @@ impl GameWorld {
             return cmds;
         }
 
-        // Step 4-Bar Drum Machine Beat Engine on every 16th-note crossing (combat OR Studio preview)
+        // Step 4-Bar Drum Machine Beat Engine on every 16th-note crossing (combat, Studio preview, or 2.5D side-scroll)
+        let is_sidescroll = self.ecs.resource::<SideScrollState>().enabled;
         let mut beat_pulses = BeatPulseEvents::default();
         if self.clock.just_crossed_sixteenth {
             let step_64 = (self.clock.sixteenth_index % 64) as u8;
-            let (is_studio_preview, studio_slot, is_combat) = {
+            let (is_studio_preview, studio_slot, is_combat, beat_active, channel_active, fuse_muted) = {
                 let sim = self.ecs.resource::<SimState>();
                 (
-                    sim.zone == Act1ZoneId::NeukoellnWgStudio
+                    sim.zone.is_studio_or_sandbox()
                         && !sim.is_custom_level
                         && sim.studio_preview_playing,
                     sim.studio_preview_slot,
                     sim.is_combat(),
+                    sim.spectrum.channel_active[3],
+                    sim.spectrum.channel_active,
+                    sim.spectrum.fuse_mute_timer > 0.0,
                 )
             };
 
-            if is_combat || is_studio_preview {
+            if is_combat || is_studio_preview || is_sidescroll {
                 let mut sim = self.ecs.resource_mut::<SimState>();
                 let beat = sim.profile.beat.clone();
                 let drums = sim.profile.unlocked_drums.clone();
-                let (mut drum_cmds, pulses) = sim.beat_engine.step_on_sixteenth(
-                    &beat,
-                    step_64,
-                    &drums,
-                    half_time,
-                    is_studio_preview,
-                );
-                cmds.append(&mut drum_cmds);
-                beat_pulses = pulses;
+                if beat_active && !fuse_muted {
+                    let (mut drum_cmds, pulses) = sim.beat_engine.step_on_sixteenth(
+                        &beat,
+                        step_64,
+                        &drums,
+                        half_time,
+                        is_studio_preview,
+                    );
+                    for cmd in &drum_cmds {
+                        if let AudioCommand::TriggerDrum {
+                            instrument,
+                            velocity,
+                        } = *cmd
+                        {
+                            let band_idx = match instrument {
+                                game_data::DrumInstrument::Kick
+                                | game_data::DrumInstrument::SubTom808 => 0,
+                                game_data::DrumInstrument::Snare
+                                | game_data::DrumInstrument::Clap909
+                                | game_data::DrumInstrument::Rimshot
+                                | game_data::DrumInstrument::Cowbell808 => 1,
+                                _ => 2,
+                            };
+                            sim.drum_band_env[band_idx] =
+                                (sim.drum_band_env[band_idx] + 0.42 * velocity).min(1.0);
+                        }
+                    }
+                    sim.channel_env[3] = sim.channel_env[3].max(
+                        sim.drum_band_env[0]
+                            .max(sim.drum_band_env[1])
+                            .max(sim.drum_band_env[2]),
+                    );
+                    cmds.append(&mut drum_cmds);
+                    beat_pulses = pulses;
+                } else {
+                    // Clock advances silently while Beat channel is muted so re-entry locks to bar
+                    sim.beat_engine.modifiers.current_step_64 = step_64;
+                    sim.beat_engine.modifiers.last_fired_drums = [false; 11];
+                    sim.beat_engine.sync_mix_metrics(&beat, &drums);
+                }
             }
 
-            if is_studio_preview {
+            if is_studio_preview && !fuse_muted && channel_active[slot_to_channel(studio_slot)] {
                 let (audio_profile, free_pitch) = {
                     let sim = self.ecs.resource::<SimState>();
                     (
@@ -1435,6 +1646,8 @@ impl GameWorld {
                     })
                 };
                 if let Some(cmd) = note_cmd {
+                    let ch = slot_to_channel(studio_slot);
+                    self.ecs.resource_mut::<SimState>().channel_env[ch] = 1.0;
                     cmds.push(cmd);
                 }
             }
@@ -1470,7 +1683,12 @@ impl GameWorld {
         }
 
         // Handle player movement, dash, Drop Overload, and slot firing
-        self.step_player(input, tick, &mut cmds);
+        if is_sidescroll {
+            step_beat_and_world_mechanics(self);
+            step_sidescroll_player(self, input, tick, &mut cmds);
+        } else {
+            self.step_player(input, tick, &mut cmds);
+        }
 
         // Recharge Voltage Pylons
         self.step_pylons();
@@ -1496,8 +1714,279 @@ impl GameWorld {
         // Check wave progression, stage clear ranking, player defeat fallback, and portal traversal
         self.step_zone_and_waves(input, &mut cmds);
 
+        // Update deterministic 120 Hz 3-band overall Frequency Spectrum & mix state
+        self.update_spectrum_state(&mut cmds);
+
         self.refresh_snapshot();
         cmds
+    }
+
+    fn is_near_beat_1(&self) -> bool {
+        let sim = self.ecs.resource::<SimState>();
+        let assist_bonus = if sim.settings.rhythm_assist { 0.08 } else { 0.0 };
+        let tol = f64::from(sim.profile.upgrades.beat_window_bonus() + assist_bonus);
+        let phase_shift =
+            -(sim.settings.rhythm_offset_ms as f64 / 1000.0) * (self.clock.bpm as f64 / 60.0);
+        let shifted_unwrapped = self.clock.beat_phase + phase_shift;
+        let beat_delta = shifted_unwrapped.floor() as i64;
+        let phase = shifted_unwrapped.rem_euclid(1.0);
+        let beat_in_bar = (i64::from(self.clock.beat_in_bar()) + beat_delta).rem_euclid(4) as u8;
+
+        let in_window = (beat_in_bar == 0 && phase < 0.25 + tol)
+            || (beat_in_bar == 3 && phase > 0.78 - tol);
+        let bar_beat = f64::from(beat_in_bar) + phase;
+        let dist_beats = bar_beat.min(4.0 - bar_beat);
+        let dist_secs = dist_beats * (60.0 / f64::from(self.clock.bpm.max(40.0)));
+        let tol_secs = tol * (60.0 / f64::from(self.clock.bpm.max(40.0)));
+        in_window || dist_secs <= 0.120 + tol_secs
+    }
+
+    fn step_channel_toggles_and_drop(&mut self, input: &SimInput, cmds: &mut Vec<AudioCommand>) {
+        let near_beat_1 = self.is_near_beat_1();
+        let mut drop_burst_triggered = false;
+
+        for ch in 0..8 {
+            if !input.channel_toggle_pressed[ch] {
+                continue;
+            }
+            if ch >= 4 {
+                self.ecs.resource_mut::<SimState>().spectrum.channel_active[ch] = false;
+                continue;
+            }
+            let pad_release_ms = self.ecs.resource::<RackState>().compiled[2].release_ms;
+            let (was_active, now_active, drop_ready) = {
+                let mut sim = self.ecs.resource_mut::<SimState>();
+                let was = sim.spectrum.channel_active[ch];
+                let now = !was;
+                sim.spectrum.channel_active[ch] = now;
+                if ch == 2 && was && !now {
+                    sim.spectrum.pad_release_tail_secs =
+                        (pad_release_ms / 1000.0).clamp(0.15, 2.5);
+                }
+                (was, now, sim.spectrum.drop_ready)
+            };
+            cmds.push(AudioCommand::SetChannelActive {
+                channel: ch as u8,
+                active: now_active,
+            });
+            if (ch == 1 || ch == 3) && !was_active && now_active && drop_ready && near_beat_1 {
+                drop_burst_triggered = true;
+            }
+        }
+
+        if drop_burst_triggered {
+            self.trigger_the_drop_burst(cmds);
+        }
+
+        let bpm = self.clock.bpm.max(40.0);
+        let mut sim = self.ecs.resource_mut::<SimState>();
+        if sim.spectrum.drop_burst_timer > 0.0 {
+            sim.spectrum.drop_burst_timer = (sim.spectrum.drop_burst_timer - SIM_DT).max(0.0);
+        }
+        if sim.spectrum.pad_release_tail_secs > 0.0 {
+            sim.spectrum.pad_release_tail_secs =
+                (sim.spectrum.pad_release_tail_secs - SIM_DT).max(0.0);
+        }
+        if sim.spectrum.fuse_mute_timer > 0.0 {
+            sim.spectrum.fuse_mute_timer = (sim.spectrum.fuse_mute_timer - SIM_DT).max(0.0);
+        }
+
+        let active_play = !sim.workbench_open && sim.zone != Act1ZoneId::Act1Victory;
+        if active_play && (!sim.spectrum.channel_active[1] || !sim.spectrum.channel_active[3]) {
+            sim.spectrum.drop_capacitor_bars =
+                (sim.spectrum.drop_capacitor_bars + SIM_DT * (bpm / 240.0)).min(2.0);
+            if sim.spectrum.drop_capacitor_bars >= 1.0 {
+                sim.spectrum.drop_ready = true;
+            }
+        } else if sim.spectrum.channel_active[1] && sim.spectrum.channel_active[3] {
+            sim.spectrum.drop_capacitor_bars =
+                (sim.spectrum.drop_capacitor_bars - SIM_DT * 0.5).max(0.0);
+            sim.spectrum.drop_ready = sim.spectrum.drop_capacitor_bars >= 1.0;
+        }
+    }
+
+    fn trigger_the_drop_burst(&mut self, cmds: &mut Vec<AudioCommand>) {
+        let player_pos = self.player_pos();
+        {
+            let mut sim = self.ecs.resource_mut::<SimState>();
+            sim.spectrum.drop_burst_timer = 2.0;
+            sim.spectrum.drop_capacitor_bars = 0.0;
+            sim.spectrum.drop_ready = false;
+            sim.master_overload_timer = 0.0;
+            sim.spectrum.fuse_mute_timer = 0.0;
+        }
+        {
+            let mut ss = self.ecs.resource_mut::<SideScrollState>();
+            if ss.enabled {
+                ss.the_drop_flash = 1.0;
+            }
+        }
+
+        let burst_radius = 8.0_f32;
+        let to_clear: Vec<Entity> = self
+            .ecs
+            .query::<(Entity, &EnemyHazard)>()
+            .iter(&self.ecs)
+            .filter(|(_, hz)| !hz.parried && hz.pos.distance(player_pos) <= burst_radius)
+            .map(|(ent, _)| ent)
+            .collect();
+        for ent in to_clear {
+            self.ecs.despawn(ent);
+        }
+
+        for mut e in self.ecs.query::<&mut Enemy>().iter_mut(&mut self.ecs) {
+            if e.pos.distance(player_pos) <= burst_radius {
+                e.stagger_ticks = e.stagger_ticks.max(90);
+                e.poise = (e.poise - 35.0).max(0.0);
+                e.hit_flash_ticks = 8;
+            }
+        }
+
+        self.spawn_floating_text(
+            player_pos + Vec2::new(0.0, 1.3),
+            "THE DROP!",
+            [0, 245, 212, 255],
+        );
+        cmds.push(AudioCommand::SfxEvent(SfxKind::DropOverload));
+        self.push_visual_event(VisualEvent::EmpRing {
+            pos: player_pos,
+            radius: burst_radius,
+            color: [0, 245, 212, 255],
+        });
+        self.push_visual_event(VisualEvent::CameraShake {
+            intensity: 0.45,
+            dir: Vec2::Y,
+        });
+    }
+
+    fn update_spectrum_state(&mut self, cmds: &mut Vec<AudioCommand>) {
+        let mut has_stage8_phase1_boss = false;
+        let zone = self.ecs.resource::<SimState>().zone;
+        if zone == Act1ZoneId::Stage8SubstationBoss {
+            for e in self.ecs.query::<&Enemy>().iter(&self.ecs) {
+                if e.kind == EnemyKind::EvictionTransformerBoss && e.boss_phase == 1 {
+                    has_stage8_phase1_boss = true;
+                    break;
+                }
+            }
+        }
+        let has_pad_field = self.ecs.query::<&PadField>().iter(&self.ecs).next().is_some();
+
+        let slot_profiles = {
+            let rack = self.ecs.resource::<RackState>();
+            [
+                rack.compiled[1].spectral_profile,
+                rack.compiled[0].spectral_profile,
+                rack.compiled[2].spectral_profile,
+                rack.compiled[3].spectral_profile,
+            ]
+        };
+
+        let (tripped_fuse, player_pos) = {
+            let mut sim = self.ecs.resource_mut::<SimState>();
+            let channel_active = sim.spectrum.channel_active;
+            let pad_tail = sim.spectrum.pad_release_tail_secs;
+
+            let ambient_low = if has_stage8_phase1_boss { 0.35 } else { 0.0 };
+            let ambient_mid = 0.0_f32;
+            let ambient_high = 0.0_f32;
+
+            let drum_decay = (-SIM_DT / 0.22).exp();
+            for band in &mut sim.drum_band_env {
+                *band *= drum_decay;
+            }
+            for ch in 0..4 {
+                if channel_active[ch] {
+                    let tau = if ch == 2 { 0.45 } else { 0.26 };
+                    sim.channel_env[ch] *= (-SIM_DT / tau).exp();
+                } else if ch == 2 && pad_tail > 0.0 {
+                    sim.channel_env[ch] *= (-SIM_DT / pad_tail.max(0.15)).exp();
+                } else {
+                    sim.channel_env[ch] *= (-SIM_DT / 0.04).exp();
+                }
+            }
+            if has_pad_field && channel_active[2] {
+                sim.channel_env[2] = sim.channel_env[2].max(0.55);
+            }
+
+            let mut low = ambient_low;
+            let mut mid = ambient_mid;
+            let mut high = ambient_high;
+            for (ch, prof) in slot_profiles.iter().enumerate() {
+                let gain = if channel_active[ch] || (ch == 2 && pad_tail > 0.0) {
+                    sim.channel_env[ch]
+                } else {
+                    0.0
+                };
+                low += gain * prof.low * 0.55;
+                mid += gain * prof.mid * 0.55;
+                high += gain * prof.high * 0.55;
+            }
+            if channel_active[3] {
+                low += sim.drum_band_env[0] * 0.48;
+                mid += sim.drum_band_env[1] * 0.45;
+                high += sim.drum_band_env[2] * 0.42;
+            }
+
+            let total_energy = (low + mid + high) * 0.50;
+            let bands_ge_25 = [low, mid, high].into_iter().filter(|&v| v >= 0.25).count();
+            let mix_state = if sim.spectrum.drop_burst_timer > 0.0 {
+                SpectralMixState::MasteredFlow
+            } else if total_energy > 1.0 {
+                SpectralMixState::MasterOverload
+            } else if low > 1.0 {
+                SpectralMixState::LowMudClip
+            } else if mid > 1.0 {
+                SpectralMixState::MidBoxyClip
+            } else if high > 1.0 {
+                SpectralMixState::HighShrillClip
+            } else if total_energy < 0.25 {
+                SpectralMixState::BreakdownStealth
+            } else if low <= 0.85 && mid <= 0.85 && high <= 0.85 && bands_ge_25 >= 2 {
+                SpectralMixState::MasteredFlow
+            } else {
+                SpectralMixState::BreakdownStealth
+            };
+
+            let mut tripped = false;
+            if mix_state == SpectralMixState::MasterOverload {
+                sim.master_overload_timer += SIM_DT;
+                if sim.master_overload_timer > 3.0 {
+                    sim.master_overload_timer = 0.0;
+                    sim.spectrum.fuse_mute_timer = 1.5;
+                    tripped = true;
+                }
+            } else {
+                sim.master_overload_timer = (sim.master_overload_timer - SIM_DT).max(0.0);
+            }
+
+            sim.spectrum.low = low;
+            sim.spectrum.mid = mid;
+            sim.spectrum.high = high;
+            sim.spectrum.total_energy = total_energy;
+            sim.spectrum.ambient_low = ambient_low;
+            sim.spectrum.ambient_mid = ambient_mid;
+            sim.spectrum.ambient_high = ambient_high;
+            sim.spectrum.mix_state = mix_state;
+            for ch in 0..4 {
+                sim.spectrum.channel_levels[ch] = if channel_active[ch] {
+                    sim.channel_env[ch].clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+            }
+            (tripped, Vec2::ZERO)
+        };
+        let _ = player_pos;
+        if tripped_fuse {
+            let p_pos = self.player_pos();
+            self.spawn_floating_text(
+                p_pos + Vec2::new(0.0, 1.25),
+                "MASTER FUSE TRIPPED!",
+                [255, 42, 133, 255],
+            );
+            cmds.push(AudioCommand::SfxEvent(SfxKind::PlayerHit));
+        }
     }
 
     fn apply_beat_pulses(&mut self, pulses: BeatPulseEvents, cmds: &mut Vec<AudioCommand>) {
@@ -1694,6 +2183,7 @@ impl GameWorld {
         };
 
         let soundcheck = self.compute_soundcheck_telemetry(&enemies);
+        let sidescroll = sidescroll_sim::build_snapshot(&self.ecs);
 
         self.cached_snapshot = RenderSnapshot {
             tick: self.clock.tick,
@@ -1747,6 +2237,8 @@ impl GameWorld {
             highest_unlocked_stage: sim.profile.highest_unlocked_stage,
             b_side_unlocked: sim.profile.b_side_unlocked,
             stage_clear: sim.stage_clear_summary.clone(),
+            spectrum: sim.spectrum,
+            sidescroll,
         };
     }
 
@@ -1767,6 +2259,13 @@ impl GameWorld {
         mix(&mut h, &snap.clock.beat_phase.to_bits().to_le_bytes());
         mix(&mut h, &snap.clock.sixteenth_index.to_le_bytes());
         mix(&mut h, &snap.clock.half_time_remaining.to_bits().to_le_bytes());
+        mix(&mut h, &[self.channel_mask(), snap.spectrum.mix_state as u8]);
+        mix(&mut h, &snap.spectrum.low.to_bits().to_le_bytes());
+        mix(&mut h, &snap.spectrum.mid.to_bits().to_le_bytes());
+        mix(&mut h, &snap.spectrum.high.to_bits().to_le_bytes());
+        mix(&mut h, &snap.spectrum.drop_capacitor_bars.to_bits().to_le_bytes());
+        mix(&mut h, &snap.spectrum.pad_release_tail_secs.to_bits().to_le_bytes());
+        mix(&mut h, &snap.spectrum.fuse_mute_timer.to_bits().to_le_bytes());
 
         mix(&mut h, &snap.player.pos.x.to_bits().to_le_bytes());
         mix(&mut h, &snap.player.pos.y.to_bits().to_le_bytes());
@@ -1820,10 +2319,44 @@ impl GameWorld {
             mix(&mut h, &p.id.to_le_bytes());
         }
 
+        if let Some(ss) = &snap.sidescroll {
+            let ss_res = self.ecs.resource::<SideScrollState>();
+            mix(
+                &mut h,
+                &[
+                    ss.player_grounded as u8,
+                    ss.player_on_ladder as u8,
+                    ss.player_ledge_hanging as u8,
+                    ss_res.ledge_vault.is_some() as u8,
+                    ss.double_jump_ready as u8,
+                    ss.bass_guard_active as u8,
+                ],
+            );
+            mix(&mut h, &ss.player_facing.to_bits().to_le_bytes());
+            for plat in &ss.platforms {
+                mix(&mut h, &[plat.broken as u8]);
+                mix(&mut h, &plat.rect.min[0].to_bits().to_le_bytes());
+                mix(&mut h, &plat.rect.min[1].to_bits().to_le_bytes());
+                mix(&mut h, &plat.rect.max[0].to_bits().to_le_bytes());
+                mix(&mut h, &plat.rect.max[1].to_bits().to_le_bytes());
+            }
+            for bp in &ss.beat_platforms {
+                mix(&mut h, &[bp.active as u8, bp.frozen_by_mute as u8]);
+                mix(&mut h, &bp.piston_offset_y.to_bits().to_le_bytes());
+            }
+            for pz in &ss.pad_zones {
+                mix(&mut h, &[pz.active as u8]);
+            }
+            for sg in &ss.spectrum_gates {
+                mix(&mut h, &[sg.is_open as u8]);
+                mix(&mut h, &sg.breach_progress.to_bits().to_le_bytes());
+            }
+        }
+
         h
     }
 
-    fn player_pos(&mut self) -> Vec2 {
+    pub(crate) fn player_pos(&mut self) -> Vec2 {
         self.ecs
             .query::<&Player>()
             .iter(&self.ecs)
@@ -1832,7 +2365,7 @@ impl GameWorld {
             .unwrap_or(Vec2::ZERO)
     }
 
-    fn push_visual_event(&mut self, event: VisualEvent) {
+    pub(crate) fn push_visual_event(&mut self, event: VisualEvent) {
         let mut ev = event;
         if let VisualEvent::CameraShake { intensity, .. } = &mut ev {
             let scale = self.ecs.resource::<SimState>().settings.screen_shake.clamp(0.0, 2.0);
@@ -1932,7 +2465,8 @@ impl GameWorld {
                     sanitize_arena_half(lvl.arena_half_size[1], 7.5),
                 );
                 sim.portal_pos = lvl.exit_point.map(sanitize_vec2_arr);
-                sim.portal_open = lvl.waves.is_empty() && sim.portal_pos.is_some();
+                sim.portal_open = (lvl.waves.is_empty() || zone == Act1ZoneId::AnechoicChamber)
+                    && sim.portal_pos.is_some();
                 sim.workbench_pos = lvl
                     .studio_markers
                     .map(|m| sanitize_vec2_arr(m.workbench_pos));
@@ -1951,6 +2485,19 @@ impl GameWorld {
             };
 
             let rain = effective_rain_level(level.as_ref(), sim.settings.rain_density);
+            let init_mask = level
+                .as_ref()
+                .map(|l| l.initial_channel_mask)
+                .unwrap_or(sim.profile.default_channel_mask);
+            sim.spectrum = SpectrumState::default();
+            for (ch, active) in sim.spectrum.channel_active.iter_mut().enumerate().take(4) {
+                *active = ((init_mask >> ch) & 1) != 0;
+            }
+            sim.channel_env = [0.0; 4];
+            sim.drum_band_env = [0.0; 3];
+            sim.master_overload_timer = 0.0;
+            sim.bass_off_cue_ticks = 0;
+            sim.sandbox_respawn_ticks = 0;
             sim.active_level = level.clone();
             let combat = sim.is_combat();
             if combat {
@@ -1989,6 +2536,10 @@ impl GameWorld {
             rack.slot_cooldown_ticks = [0; 4];
         }
 
+        let init_mask = self.channel_mask();
+        *self.ecs.resource_mut::<SideScrollState>() =
+            SideScrollState::from_level(level.as_ref(), init_mask);
+
         if let Some(lvl) = level {
             if let Some(markers) = lvl.studio_markers {
                 let dummy_id =
@@ -2019,7 +2570,10 @@ impl GameWorld {
                     pk.label.clone(),
                 );
             }
-            if !lvl.waves.is_empty() {
+            if !lvl.waves.is_empty()
+                && (lvl.perspective != StagePerspective::SideScroll25D
+                    || lvl.waves[0].trigger_bounds.is_none())
+            {
                 self.spawn_wave_for_active_level(1);
             }
         }
@@ -2028,6 +2582,8 @@ impl GameWorld {
             active: rain_level > 0.0,
             rain_level,
         });
+
+        self.pending_audio.push(AudioCommand::SetChannelMask(self.channel_mask()));
 
         self.pending_audio.push(AudioCommand::SetZoneMusic {
             bpm: profile.bpm,
@@ -2151,7 +2707,7 @@ impl GameWorld {
         self.spawn_enemy_from_spec(&spec)
     }
 
-    fn spawn_enemy_from_spec(&mut self, spec: &EnemySpawnSpec) -> u64 {
+    pub(crate) fn spawn_enemy_from_spec(&mut self, spec: &EnemySpawnSpec) -> u64 {
         let id = self.next_id();
         let kind = spec.kind;
         let (base, hp_mult) = {
@@ -2234,12 +2790,15 @@ impl GameWorld {
                 tethered_shielded: false,
                 feedback_heal_count: 0,
                 dummy_reset_ticks: 0,
+                behavior: spec.behavior,
+                spawn_pos: sanitize_vec2_arr(spec.pos),
+                patrol_dir: 1.0,
             },
         ));
         id
     }
 
-    fn spawn_floating_text(&mut self, pos: Vec2, text: impl Into<String>, color: [u8; 4]) {
+    pub(crate) fn spawn_floating_text(&mut self, pos: Vec2, text: impl Into<String>, color: [u8; 4]) {
         let id = self.next_id();
         let mut sim = self.ecs.resource_mut::<SimState>();
         sim.floating_texts.push(FloatingTextItem {
@@ -2251,7 +2810,7 @@ impl GameWorld {
         });
     }
 
-    fn evaluate_slot_timing_with_upgrades(&self, slot: SlotType) -> BeatQuality {
+    pub(crate) fn evaluate_slot_timing_with_upgrades(&self, slot: SlotType) -> BeatQuality {
         let sim = self.ecs.resource::<SimState>();
         let assist_bonus = if sim.settings.rhythm_assist { 0.08 } else { 0.0 };
         let tol = sim.profile.upgrades.beat_window_bonus() + assist_bonus;
@@ -2310,16 +2869,29 @@ impl GameWorld {
     }
 
     fn step_player(&mut self, input: &SimInput, tick: u64, cmds: &mut Vec<AudioCommand>) {
-        let (arena_half, cool_mult, dash_cd_mult, hat_bonus) = {
+        let (arena_half, cool_mult, dash_cd_mult, hat_bonus, mix_state, fuse_muted, auto_engage_bass) = {
             let sim = self.ecs.resource::<SimState>();
             (
                 sim.arena_half_size,
                 sim.profile.upgrades.heat_cooling_mult(),
                 sim.profile.upgrades.dash_cd_mult(),
                 sim.beat_engine.modifiers.hat_speed_bonus,
+                sim.spectrum.mix_state,
+                sim.spectrum.fuse_mute_timer > 0.0,
+                sim.settings.auto_engage_bass_on_guard,
             )
         };
         let half_time = self.clock.is_half_time();
+        let stealth_cool = if mix_state == SpectralMixState::BreakdownStealth {
+            2.0
+        } else {
+            1.0
+        };
+        let flow_speed = if mix_state == SpectralMixState::MasteredFlow {
+            1.15
+        } else {
+            1.0
+        };
 
         let mut p = self
             .ecs
@@ -2338,9 +2910,9 @@ impl GameWorld {
 
         if p.overheated_ticks > 0 {
             p.overheated_ticks -= 1;
-            p.voice_heat = (p.voice_heat - (40.0 * cool_mult) * SIM_DT).max(0.0);
+            p.voice_heat = (p.voice_heat - (40.0 * cool_mult * stealth_cool) * SIM_DT).max(0.0);
         } else {
-            p.voice_heat = (p.voice_heat - (11.0 * cool_mult) * SIM_DT).max(0.0);
+            p.voice_heat = (p.voice_heat - (11.0 * cool_mult * stealth_cool) * SIM_DT).max(0.0);
         }
         if half_time {
             p.voice_heat = 0.0;
@@ -2386,7 +2958,7 @@ impl GameWorld {
             p.vel = p.dash_dir * PLAYER_DASH_SPEED;
         } else {
             let slow_factor = if p.charge_slot.is_some() { 0.48 } else { 1.0 };
-            let speed = PLAYER_BASE_SPEED * (1.0 + hat_bonus) * slow_factor;
+            let speed = PLAYER_BASE_SPEED * (1.0 + hat_bonus) * flow_speed * slow_factor;
             p.vel = move_dir * speed;
         }
 
@@ -2434,11 +3006,41 @@ impl GameWorld {
             }
         }
 
+        // Bass Guard channel check (`auto_engage_bass_on_guard` or "BASS OFF [2]" cue)
+        let mut bass_active = self.ecs.resource::<SimState>().spectrum.channel_active[1];
+        if input.bass_guard_held && !fuse_muted && !bass_active {
+            if auto_engage_bass {
+                self.ecs.resource_mut::<SimState>().spectrum.channel_active[1] = true;
+                bass_active = true;
+                cmds.push(AudioCommand::SetChannelActive {
+                    channel: 1,
+                    active: true,
+                });
+            } else {
+                let should_cue = {
+                    let mut sim = self.ecs.resource_mut::<SimState>();
+                    if sim.bass_off_cue_ticks == 0 {
+                        sim.bass_off_cue_ticks = 36;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if should_cue {
+                    self.spawn_floating_text(
+                        p.pos + Vec2::new(0.0, 1.15),
+                        "BASS OFF [2]",
+                        [255, 158, 44, 255],
+                    );
+                }
+            }
+        }
+
         // Slot 4 Parry (PercTrigger) is allowed even when overheated or mid-charge,
         // respecting slot_cooldown_ticks to prevent >16th-note macro click spam.
         let mut fired_parry_this_tick = false;
         let slot3_cd = self.ecs.resource::<RackState>().slot_cooldown_ticks[3];
-        if input.slot_just_pressed[3] && slot3_cd == 0 {
+        if !fuse_muted && input.slot_just_pressed[3] && slot3_cd == 0 {
             if p.charge_slot.is_some() {
                 p.charge_slot = None;
                 p.charge_ticks_remaining = 0;
@@ -2457,20 +3059,62 @@ impl GameWorld {
             if p.charge_ticks_remaining == 0 {
                 let beat_q = p.charge_beat_quality;
                 p.charge_slot = None;
-                if p.overheated_ticks == 0 {
+                let ch_ok = self.ecs.resource::<SimState>().spectrum.channel_active[slot_to_channel(c_slot)];
+                if p.overheated_ticks == 0 && !fuse_muted && ch_ok {
                     self.fire_slot(c_slot, true, beat_q, tick, &mut p, cmds);
                 }
             }
         }
 
-        // Check slot firing (Frame-1 tap OR 16th-note Piano Roll hold)
-        if p.overheated_ticks == 0 && p.charge_slot.is_none() {
+        // Check slot firing (Frame-1 tap OR 16th-note Piano Roll hold) with channel gating
+        if !fuse_muted && p.overheated_ticks == 0 && p.charge_slot.is_none() {
             for slot in 0..4 {
                 if slot == 3 && fired_parry_this_tick {
                     continue;
                 }
                 let just_pressed = input.slot_just_pressed[slot];
                 let held = input.slot_held[slot];
+
+                if !just_pressed && !held {
+                    continue;
+                }
+
+                // Channel discipline gating: Lead [1] silences slot 1, Bass [2] silences slot 0, Pads [3] silences slot 2
+                let ch = slot_to_channel(slot);
+                let mut ch_active = self.ecs.resource::<SimState>().spectrum.channel_active[ch];
+                if !ch_active {
+                    if slot == 0 && just_pressed {
+                        if auto_engage_bass {
+                            self.ecs.resource_mut::<SimState>().spectrum.channel_active[1] = true;
+                            ch_active = true;
+                            bass_active = true;
+                            cmds.push(AudioCommand::SetChannelActive {
+                                channel: 1,
+                                active: true,
+                            });
+                        } else {
+                            let should_cue = {
+                                let mut sim = self.ecs.resource_mut::<SimState>();
+                                if sim.bass_off_cue_ticks == 0 {
+                                    sim.bass_off_cue_ticks = 36;
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if should_cue {
+                                self.spawn_floating_text(
+                                    p.pos + Vec2::new(0.0, 1.15),
+                                    "BASS OFF [2]",
+                                    [255, 158, 44, 255],
+                                );
+                            }
+                        }
+                    }
+                    if !ch_active && slot != 3 {
+                        continue;
+                    }
+                }
 
                 if just_pressed {
                     let (cd, windup) = {
@@ -2538,7 +3182,7 @@ impl GameWorld {
             p.harmonic_lock_active = allows && consonant;
         }
 
-        // Update idle/run animation state when not mid-action
+        // Update idle/run/guard animation state when not mid-action
         if p.dash_active_ticks == 0 && p.charge_slot.is_none() {
             let in_action = matches!(
                 p.anim_state,
@@ -2550,7 +3194,9 @@ impl GameWorld {
             ) && p.anim_timer_ticks < 16;
 
             if !in_action {
-                p.anim_state = if move_dir.length_squared() > 0.01 {
+                p.anim_state = if input.bass_guard_held && bass_active && !fuse_muted {
+                    AoiAnimState::BassGuard
+                } else if move_dir.length_squared() > 0.01 {
                     AoiAnimState::Run
                 } else {
                     AoiAnimState::Idle
@@ -2600,7 +3246,7 @@ impl GameWorld {
         }
     }
 
-    fn fire_slot(
+    pub(crate) fn fire_slot(
         &mut self,
         slot: usize,
         immediate: bool,
@@ -2609,13 +3255,14 @@ impl GameWorld {
         p: &mut Player,
         cmds: &mut Vec<AudioCommand>,
     ) {
-        let (profile, free_pitch, beat_mods, poly_budget) = {
+        let (profile, free_pitch, beat_mods, poly_budget, mix_state) = {
             let sim = self.ecs.resource::<SimState>();
             (
                 sim.active_audio_profile(),
                 sim.settings.free_pitch_override,
                 sim.beat_engine.modifiers.clone(),
                 BASE_POLYPHONY_BUDGET + f32::from(sim.profile.upgrades.polyphony_bonus()),
+                sim.spectrum.mix_state,
             )
         };
         let poly_overflow = p.polyphony_used > poly_budget;
@@ -2645,9 +3292,11 @@ impl GameWorld {
             (ev, stats, prev)
         };
 
-        // Track beat accuracy for stage rank grading (pure timing accuracy, separate from Kick buff)
+        // Track beat accuracy for stage rank grading & excite deterministic 120 Hz channel envelope
         {
             let mut sim = self.ecs.resource_mut::<SimState>();
+            let ch = slot_to_channel(slot);
+            sim.channel_env[ch] = if seq_event.accent { 1.0 } else { 0.85 };
             if sim.zone.is_combat_stage() {
                 sim.stage_total_shots += 1;
                 if beat_quality.is_on_beat() {
@@ -2664,14 +3313,20 @@ impl GameWorld {
         };
         p.anim_timer_ticks = 0;
 
-        // Voice Heat buildup & On-Beat / Kick Window relief (+35% penalty on polyphony overflow)
+        // Voice Heat buildup & On-Beat / Kick Window relief (+35% penalty on polyphony overflow, +50% MidBoxyClip)
         if !half_time {
             let kick_heat_mult = if beat_mods.kick_window_ticks > 0 { 0.70 } else { 1.0 };
             let poly_heat_mult = if poly_overflow { 1.35 } else { 1.0 };
+            let boxy_heat_mult = if mix_state == SpectralMixState::MidBoxyClip {
+                1.50
+            } else {
+                1.0
+            };
             let heat_gain = stats.voice_heat_per_shot
                 * (1.0 - beat_quality.heat_relief())
                 * kick_heat_mult
-                * poly_heat_mult;
+                * poly_heat_mult
+                * boxy_heat_mult;
             p.voice_heat = (p.voice_heat + heat_gain).min(100.0);
             if p.voice_heat >= 100.0 {
                 p.overheated_ticks = 240;
@@ -2683,13 +3338,18 @@ impl GameWorld {
             }
         }
 
-        // Crowd Resonance gain (+40% under Harmonic Lock, 2x under Cowbell window)
+        // Crowd Resonance gain (+40% under Harmonic Lock, 2x under Cowbell window, +25% MasteredFlow)
         let lock_mult = if p.harmonic_lock_active { 1.4 } else { 1.0 };
         let cowbell_mult = if beat_mods.cowbell_window_ticks > 0 { 2.0 } else { 1.0 };
+        let flow_res_mult = if mix_state == SpectralMixState::MasteredFlow {
+            1.25
+        } else {
+            1.0
+        };
         let res_gain = match beat_quality {
-            BeatQuality::Perfect => 11.0 * lock_mult * cowbell_mult,
-            BeatQuality::Good => 6.0 * lock_mult * cowbell_mult,
-            BeatQuality::OffBeat => 2.2 * lock_mult * cowbell_mult,
+            BeatQuality::Perfect => 11.0 * lock_mult * cowbell_mult * flow_res_mult,
+            BeatQuality::Good => 6.0 * lock_mult * cowbell_mult * flow_res_mult,
+            BeatQuality::OffBeat => 2.2 * lock_mult * cowbell_mult * flow_res_mult,
         };
         if !half_time {
             p.crowd_resonance = (p.crowd_resonance + res_gain).min(100.0);
@@ -2707,6 +3367,16 @@ impl GameWorld {
 
         let kick_dmg_mult = if beat_mods.kick_window_ticks > 0 { 1.40 } else { 1.0 };
         let cowbell_crit_mult = if beat_mods.cowbell_window_ticks > 0 { 1.15 } else { 1.0 };
+        let flow_crit_mult = if seq_event.accent && mix_state == SpectralMixState::MasteredFlow {
+            1.15
+        } else {
+            1.0
+        };
+        let mud_lead_mult = if slot == 1 && mix_state == SpectralMixState::LowMudClip {
+            0.70
+        } else {
+            1.0
+        };
         let snare_poise_mult = if beat_mods.snare_window_ticks > 0 { 1.60 } else { 1.0 };
         let clap_poise_mult = if beat_mods.clap_window_ticks > 0 { 1.20 } else { 1.0 };
         let tom_poise_bonus = if beat_mods.tom_window_ticks > 0 { 8.0 } else { 0.0 };
@@ -2717,6 +3387,8 @@ impl GameWorld {
             * (if half_time { 1.25 } else { 1.0 })
             * kick_dmg_mult
             * cowbell_crit_mult
+            * flow_crit_mult
+            * mud_lead_mult
             * poly_dmg_mult;
 
         let poise_mult = snare_poise_mult * clap_poise_mult;
@@ -3323,7 +3995,7 @@ impl GameWorld {
         }
     }
 
-    fn apply_damage_to_enemy(
+    pub(crate) fn apply_damage_to_enemy(
         &mut self,
         hit: &PendingHit,
         tick: u64,
@@ -3683,6 +4355,9 @@ impl GameWorld {
         }
         self.ecs.resource_mut::<SimState>().phase_tethers = new_tethers;
 
+        let ss_snapshot = self.ecs.resource::<SideScrollState>().clone();
+        let is_sidescroll = ss_snapshot.enabled;
+
         let enemy_ids: Vec<u64> = enemy_snapshot_list.iter().map(|(id, _, _)| *id).collect();
         let total_enemies_alive = enemy_ids.len();
         let mut pending_hazards: Vec<(HazardKind, Vec2, Vec2, f32, f32, u16)> = Vec::new();
@@ -3802,7 +4477,11 @@ impl GameWorld {
                 }
             }
 
-            let to_player = player_snapshot.pos - e.pos;
+            let to_player = if is_sidescroll {
+                (player_snapshot.pos + Vec2::new(0.0, 0.7)) - (e.pos + Vec2::new(0.0, 0.6))
+            } else {
+                player_snapshot.pos - e.pos
+            };
             let dist = to_player.length();
             let dir_to_player = if dist > 1e-4 {
                 to_player / dist
@@ -3811,67 +4490,89 @@ impl GameWorld {
             };
             let perp = Vec2::new(-dir_to_player.y, dir_to_player.x);
 
-            // Movement behavior per archetype (driven by EnemyBaseStats.move_speed * speed_mult)
-            match e.kind {
-                EnemyKind::GroundHum => {
-                    if dist > 2.4 {
-                        e.vel = dir_to_player * (e.move_speed * time_scale);
+            // Movement behavior per archetype or 2.5D side-scroll EnemyBehaviorSpec
+            if is_sidescroll {
+                step_sidescroll_enemy_motion(
+                    &mut e,
+                    e_id,
+                    player_snapshot.pos,
+                    &ss_snapshot,
+                    tick,
+                    time_scale,
+                    glitch_aggro,
+                    self.clock.just_crossed_sixteenth,
+                );
+                let (ex_min, ex_max) = if let Some((lo_x, hi_x)) = ss_snapshot.playable_x_bounds {
+                    let pad = e.radius.max(0.5);
+                    (lo_x + pad, hi_x - pad)
+                } else {
+                    (-arena_half.x + 0.8, arena_half.x - 0.8)
+                };
+                if ex_min <= ex_max {
+                    e.pos.x = e.pos.x.clamp(ex_min, ex_max);
+                }
+            } else {
+                match e.kind {
+                    EnemyKind::GroundHum => {
+                        if dist > 2.4 {
+                            e.vel = dir_to_player * (e.move_speed * time_scale);
+                            e.pos += e.vel * SIM_DT;
+                        }
+                    }
+                    EnemyKind::StaticGlitch => {
+                        e.phase_shift_accum += time_scale * glitch_aggro * e.speed_mult;
+                        if self.clock.just_crossed_sixteenth && e.phase_shift_accum >= 24.0 {
+                            e.phase_shift_accum = 0.0;
+                            let angle = ((tick as f32 * 0.37) + e_id as f32).sin() * 2.2;
+                            e.pos += (perp * angle + dir_to_player * 0.6) * time_scale;
+                        }
+                    }
+                    EnemyKind::SubGolemBouncer => {
+                        if dist > 2.0 {
+                            e.vel = dir_to_player * (e.move_speed * time_scale);
+                            e.pos += e.vel * SIM_DT;
+                        }
+                    }
+                    EnemyKind::HiPassDrone => {
+                        // Fast strafing skimmer maintaining mid-range
+                        let orbit_sign = if e_id.is_multiple_of(2) { 1.0 } else { -1.0 };
+                        let radial = if dist > 5.8 {
+                            dir_to_player * 1.4
+                        } else if dist < 3.4 {
+                            -dir_to_player * 1.4
+                        } else {
+                            Vec2::ZERO
+                        };
+                        e.vel = (perp * (e.move_speed * orbit_sign) + radial * e.speed_mult) * time_scale;
                         e.pos += e.vel * SIM_DT;
                     }
-                }
-                EnemyKind::StaticGlitch => {
-                    e.phase_shift_accum += time_scale * glitch_aggro * e.speed_mult;
-                    if self.clock.just_crossed_sixteenth && e.phase_shift_accum >= 24.0 {
-                        e.phase_shift_accum = 0.0;
-                        let angle = ((tick as f32 * 0.37) + e_id as f32).sin() * 2.2;
-                        e.pos += (perp * angle + dir_to_player * 0.6) * time_scale;
+                    EnemyKind::FeedbackSwarmer => {
+                        if dist > 1.4 {
+                            e.vel = dir_to_player * (e.move_speed * time_scale);
+                            e.pos += e.vel * SIM_DT;
+                        }
                     }
-                }
-                EnemyKind::SubGolemBouncer => {
-                    if dist > 2.0 {
-                        e.vel = dir_to_player * (e.move_speed * time_scale);
-                        e.pos += e.vel * SIM_DT;
-                    }
-                }
-                EnemyKind::HiPassDrone => {
-                    // Fast strafing skimmer maintaining mid-range
-                    let orbit_sign = if e_id.is_multiple_of(2) { 1.0 } else { -1.0 };
-                    let radial = if dist > 5.8 {
-                        dir_to_player * 1.4
-                    } else if dist < 3.4 {
-                        -dir_to_player * 1.4
-                    } else {
-                        Vec2::ZERO
-                    };
-                    e.vel = (perp * (e.move_speed * orbit_sign) + radial * e.speed_mult) * time_scale;
-                    e.pos += e.vel * SIM_DT;
-                }
-                EnemyKind::FeedbackSwarmer => {
-                    if dist > 1.4 {
-                        e.vel = dir_to_player * (e.move_speed * time_scale);
-                        e.pos += e.vel * SIM_DT;
-                    }
-                }
-                EnemyKind::NoiseGateTurret
-                | EnemyKind::PhaseLinker
-                | EnemyKind::CapacitorTower
-                | EnemyKind::RadiatorWardenMidBoss
-                | EnemyKind::EvictionTransformerBoss
-                | EnemyKind::SoundcheckDummy => {}
-            }
-
-            if !matches!(
-                e.kind,
-                EnemyKind::NoiseGateTurret
+                    EnemyKind::NoiseGateTurret
                     | EnemyKind::PhaseLinker
                     | EnemyKind::CapacitorTower
-                    | EnemyKind::EvictionTransformerBoss
                     | EnemyKind::RadiatorWardenMidBoss
-            ) {
-                e.pos = self.resolve_obstacle_collision(e.pos, e.radius);
+                    | EnemyKind::EvictionTransformerBoss
+                    | EnemyKind::SoundcheckDummy => {}
+                }
+
+                if !matches!(
+                    e.kind,
+                    EnemyKind::NoiseGateTurret
+                        | EnemyKind::PhaseLinker
+                        | EnemyKind::CapacitorTower
+                        | EnemyKind::EvictionTransformerBoss
+                        | EnemyKind::RadiatorWardenMidBoss
+                ) {
+                    e.pos = self.resolve_obstacle_collision(e.pos, e.radius);
+                }
+                e.pos.x = e.pos.x.clamp(-arena_half.x + 0.8, arena_half.x - 0.8);
+                e.pos.y = e.pos.y.clamp(-arena_half.y + 0.8, arena_half.y - 0.8);
             }
-            e.pos.x = e.pos.x.clamp(-arena_half.x + 0.8, arena_half.x - 0.8);
-            e.pos.y = e.pos.y.clamp(-arena_half.y + 0.8, arena_half.y - 0.8);
 
             // Telegraph & attack cadence
             if e.telegraph_ticks > 0 {
@@ -4198,15 +4899,22 @@ impl GameWorld {
                 }
             }
 
-            // Solid Cover Obstacles block enemy projectile bolts
+            // Solid Cover Obstacles (and 2.5D walls/closed SpectrumGates) block enemy projectile bolts
+            let is_proj_bolt = matches!(
+                hz.kind,
+                HazardKind::StaticBolt | HazardKind::TransformerArc | HazardKind::HiPassDart
+            );
             if !hz.parried
-                && matches!(
-                    hz.kind,
-                    HazardKind::StaticBolt | HazardKind::TransformerArc | HazardKind::HiPassDart
-                )
-                && obstacles
+                && is_proj_bolt
+                && (obstacles
                     .iter()
                     .any(|(o_pos, o_rad)| o_pos.distance(hz.pos) <= *o_rad + hz.radius)
+                    || (is_sidescroll
+                        && solid_blocks_projectile(
+                            &ss_snapshot,
+                            hz.pos + Vec2::new(0.0, 0.45),
+                            hz.radius,
+                        )))
             {
                 blocked_bursts.push(hz.pos);
                 expired_hazards.push(ent);
@@ -4215,7 +4923,11 @@ impl GameWorld {
 
             let mut impacted_enemy = false;
             if !hz.parried {
-                let dist_to_player = hz.pos.distance(player_snapshot.pos);
+                let dist_to_player = if is_sidescroll {
+                    point_to_player_body_distance(hz.pos, player_snapshot.pos)
+                } else {
+                    hz.pos.distance(player_snapshot.pos)
+                };
                 let hit_player = match hz.kind {
                     HazardKind::SineRing | HazardKind::SubWave => {
                         (dist_to_player - hz.radius).abs() <= 0.45
@@ -4227,7 +4939,25 @@ impl GameWorld {
                 };
 
                 if hit_player {
-                    if player_snapshot.parry_window_ticks > 0 {
+                    let is_projectile = matches!(
+                        hz.kind,
+                        HazardKind::StaticBolt
+                            | HazardKind::TransformerArc
+                            | HazardKind::HiPassDart
+                            | HazardKind::SteamWave
+                    );
+                    let (bass_absorbed, bass_reflected) = if is_sidescroll {
+                        evaluate_bass_guard_on_hazard(
+                            &ss_snapshot,
+                            player_snapshot.pos,
+                            hz.pos,
+                            is_projectile,
+                        )
+                    } else {
+                        (false, false)
+                    };
+
+                    if player_snapshot.parry_window_ticks > 0 || bass_reflected {
                         hz.parried = true;
                         hz.vel = -hz.vel * 1.4;
                         hz.life_accum = 0.0;
@@ -4237,15 +4967,14 @@ impl GameWorld {
                             parried_nearest_bursts.push((hz.pos, hz.damage * 2.2));
                             impacted_enemy = true;
                         }
+                    } else if bass_absorbed {
+                        if is_projectile {
+                            blocked_bursts.push(hz.pos);
+                            expired_hazards.push(ent);
+                        }
                     } else if player_snapshot.invuln_ticks == 0 {
                         player_damage += hz.damage;
-                        if matches!(
-                            hz.kind,
-                            HazardKind::StaticBolt
-                                | HazardKind::TransformerArc
-                                | HazardKind::HiPassDart
-                                | HazardKind::SteamWave
-                        ) {
+                        if is_projectile {
                             expired_hazards.push(ent);
                         }
                     }
@@ -4397,13 +5126,19 @@ impl GameWorld {
 
     fn step_pickups(&mut self, cmds: &mut Vec<AudioCommand>) {
         let player_pos = self.player_pos();
+        let is_sidescroll = self.ecs.resource::<SideScrollState>().enabled;
         let mut collected: Vec<(u64, Entity, PickupKind, Vec2)> = Vec::new();
         for (ent, id, p) in self
             .ecs
             .query::<(Entity, &SimId, &WorldPickup)>()
             .iter(&self.ecs)
         {
-            if p.pos.distance(player_pos) <= 1.15 {
+            let dist = if is_sidescroll {
+                point_to_player_body_distance(p.pos, player_pos)
+            } else {
+                p.pos.distance(player_pos)
+            };
+            if dist <= 1.25 {
                 collected.push((id.0, ent, p.kind, p.pos));
             }
         }
@@ -4550,6 +5285,13 @@ impl GameWorld {
             )
         };
 
+        let is_sidescroll = self.ecs.resource::<SideScrollState>().enabled;
+        let all_waves_triggered = if is_sidescroll {
+            step_spatial_wave_triggers(self)
+        } else {
+            true
+        };
+
         let combat_enemies_remaining = self
             .ecs
             .query::<&Enemy>()
@@ -4558,8 +5300,24 @@ impl GameWorld {
             .count();
 
         if is_combat && combat_enemies_remaining == 0 && !stage_cleared {
-            if wave < total_waves {
+            let next_wave_is_spatial = if is_sidescroll && wave < total_waves {
+                self.ecs
+                    .resource::<SimState>()
+                    .active_level
+                    .as_ref()
+                    .and_then(|l| l.waves.get(wave as usize))
+                    .is_some_and(|w| w.trigger_bounds.is_some())
+            } else {
+                false
+            };
+            if wave < total_waves && !next_wave_is_spatial {
                 let next_wave = wave + 1;
+                {
+                    let mut ss = self.ecs.resource_mut::<SideScrollState>();
+                    if let Some(slot) = ss.triggered_waves.get_mut((next_wave as usize).saturating_sub(1)) {
+                        *slot = true;
+                    }
+                }
                 self.ecs.resource_mut::<SimState>().wave_index = next_wave;
                 self.spawn_wave_for_active_level(next_wave);
                 let p_pos = self.player_pos();
@@ -4568,9 +5326,44 @@ impl GameWorld {
                     format!("WAVE {next_wave}/{total_waves}"),
                     [255, 158, 44, 255],
                 );
-            } else {
+            } else if all_waves_triggered {
                 // Stage cleared! Compute S/A/B/C rank and apply rewards to SaveProfile.
                 self.finalize_stage_clear(zone, cmds);
+            }
+        }
+
+        // Anechoic Chamber sandbox: automatically respawn defeated target wave after 3.0 s (360 ticks)
+        if zone == Act1ZoneId::AnechoicChamber && !is_custom && total_waves > 0 {
+            let sandbox_wave_triggered = is_sidescroll
+                && self
+                    .ecs
+                    .resource::<SideScrollState>()
+                    .triggered_waves
+                    .first()
+                    .copied()
+                    .unwrap_or(false);
+            if sandbox_wave_triggered && combat_enemies_remaining == 0 {
+                let should_respawn = {
+                    let mut sim = self.ecs.resource_mut::<SimState>();
+                    sim.sandbox_respawn_ticks = sim.sandbox_respawn_ticks.saturating_add(1);
+                    if sim.sandbox_respawn_ticks >= 360 {
+                        sim.sandbox_respawn_ticks = 0;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if should_respawn {
+                    self.spawn_wave_for_active_level(1);
+                    let p_pos = self.player_pos();
+                    self.spawn_floating_text(
+                        p_pos + Vec2::new(0.0, 1.3),
+                        "SANDBOX TARGETS RESET",
+                        [0, 245, 212, 255],
+                    );
+                }
+            } else {
+                self.ecs.resource_mut::<SimState>().sandbox_respawn_ticks = 0;
             }
         }
 
@@ -4580,29 +5373,21 @@ impl GameWorld {
             sim.dialogue_index = sim.dialogue_index.wrapping_add(1);
         }
 
-        // Portal traversal from Studio -> selected studio_audition_stage (if unlocked, else highest unlocked)
-        if portal_open {
+        // Portal traversal (never auto-triggered from fixed 2D Studio, which launches stages explicitly from UI)
+        if portal_open && zone != Act1ZoneId::NeukoellnWgStudio {
             if let Some(p_pos) = portal_pos {
                 let player_pos = self.player_pos();
-                if player_pos.distance(p_pos) <= 1.35 {
+                let dist = if is_sidescroll {
+                    point_to_player_body_distance(p_pos, player_pos)
+                } else {
+                    player_pos.distance(p_pos)
+                };
+                if dist <= 1.35 {
                     let next_zone = if is_custom {
                         Some(Act1ZoneId::NeukoellnWgStudio)
                     } else {
                         match zone {
-                            Act1ZoneId::NeukoellnWgStudio => {
-                                let sim = self.ecs.resource::<SimState>();
-                                if sim.studio_audition_stage.is_combat_stage()
-                                    && sim.is_stage_unlocked(sim.studio_audition_stage)
-                                {
-                                    Some(sim.studio_audition_stage)
-                                } else {
-                                    let hi = sim.profile.highest_unlocked_stage;
-                                    Act1ZoneId::ALL_STAGES
-                                        .get((hi as usize).saturating_sub(1))
-                                        .copied()
-                                        .or(Some(Act1ZoneId::Stage1SpaetiRain))
-                                }
-                            }
+                            Act1ZoneId::AnechoicChamber => Some(Act1ZoneId::NeukoellnWgStudio),
                             _ => zone.next_stage(),
                         }
                     };

@@ -481,4 +481,134 @@ mod tests {
         }
         assert!(sfx_max > 0.01, "Expected SFX bus to remain audible");
     }
+
+    #[test]
+    fn channel_stem_mute_crossfades_smoothly_and_leaves_rain_intact() {
+        let mut core = SynthEngineCore::new(48_000.0);
+        let (mut tx, mut rx) = rtrb::RingBuffer::<DspMessage>::new(128);
+        let (mut telem_in, mut telem_out) =
+            triple_buffer::triple_buffer(&AudioTelemetry::default());
+
+        let patches = PatchCartridge::starter_cartridges();
+        for (slot, patch) in patches.iter().take(4).enumerate() {
+            tx.push(DspMessage::UpdateSlotParams {
+                slot: slot as u8,
+                params: SlotSynthParams::from_patch(patch),
+            })
+            .unwrap();
+        }
+        tx.push(DspMessage::SetAmbience {
+            active: true,
+            rain_level: 0.85,
+        })
+        .unwrap();
+
+        let mut buf = [0.0_f32; 128 * 2];
+        // Warm up ambience + trigger Lead & Pad notes
+        for block in 0..16 {
+            if block % 4 == 0 {
+                tx.push(DspMessage::TriggerNote {
+                    slot: 1, // Lead -> Channel 0
+                    hz: 330.0,
+                    velocity: 0.9,
+                    accent: false,
+                    slide: false,
+                    gate_secs: 0.3,
+                })
+                .unwrap();
+                tx.push(DspMessage::TriggerNote {
+                    slot: 2, // Pads -> Channel 2
+                    hz: 220.0,
+                    velocity: 0.9,
+                    accent: false,
+                    slide: false,
+                    gate_secs: 0.4,
+                })
+                .unwrap();
+            }
+            core.process_block(&mut buf, 2, &mut rx, &mut telem_in);
+            assert!(buf.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+        }
+
+        let active_telem = *telem_out.read();
+        assert!(active_telem.channel_rms[0] > 0.001, "Lead RMS should be audible");
+        assert!(active_telem.pad_energy > 0.001, "Pad energy should be audible");
+
+        // Mute Channel 0 (Lead) and Channel 2 (Pads) -> rain noise must remain audible
+        tx.push(DspMessage::SetChannelActive {
+            channel: 0,
+            active: false,
+        })
+        .unwrap();
+        tx.push(DspMessage::SetChannelActive {
+            channel: 2,
+            active: false,
+        })
+        .unwrap();
+        for block in 0..32 {
+            if block % 4 == 0 {
+                tx.push(DspMessage::TriggerNote {
+                    slot: 1,
+                    hz: 330.0,
+                    velocity: 0.9,
+                    accent: false,
+                    slide: false,
+                    gate_secs: 0.3,
+                })
+                .unwrap();
+                tx.push(DspMessage::TriggerNote {
+                    slot: 2,
+                    hz: 220.0,
+                    velocity: 0.9,
+                    accent: false,
+                    slide: false,
+                    gate_secs: 0.4,
+                })
+                .unwrap();
+            }
+            core.process_block(&mut buf, 2, &mut rx, &mut telem_in);
+            assert!(buf.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+        }
+
+        let muted_telem = *telem_out.read();
+        assert!(
+            muted_telem.channel_rms[0] < active_telem.channel_rms[0] * 0.05,
+            "Muted Lead channel RMS should crossfade to near zero (before={}, after={})",
+            active_telem.channel_rms[0],
+            muted_telem.channel_rms[0]
+        );
+        assert!(
+            muted_telem.pad_energy < active_telem.pad_energy * 0.05,
+            "Muted Pads channel energy should crossfade to near zero (before={}, after={})",
+            active_telem.pad_energy,
+            muted_telem.pad_energy
+        );
+        assert!(
+            muted_telem.rms_level > 0.0005,
+            "Berlin rain ambience must remain audible when Pads are muted (rms={})",
+            muted_telem.rms_level
+        );
+
+        // Re-enable all channels via SetChannelMask and verify recovery
+        tx.push(DspMessage::SetChannelMask(0b0000_1111)).unwrap();
+        for block in 0..16 {
+            if block % 4 == 0 {
+                tx.push(DspMessage::TriggerNote {
+                    slot: 1,
+                    hz: 330.0,
+                    velocity: 0.9,
+                    accent: false,
+                    slide: false,
+                    gate_secs: 0.3,
+                })
+                .unwrap();
+            }
+            core.process_block(&mut buf, 2, &mut rx, &mut telem_in);
+        }
+        let restored_telem = *telem_out.read();
+        assert!(
+            restored_telem.channel_rms[0] > 0.001,
+            "Restored Lead channel RMS should return cleanly"
+        );
+    }
 }

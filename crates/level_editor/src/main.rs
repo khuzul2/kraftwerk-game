@@ -52,7 +52,7 @@ fn main() {
                 initial_level = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
-            "--top-down" | "--topdown" => {
+            "--top-down" | "--topdown" | "--cad" => {
                 top_down = true;
                 i += 1;
             }
@@ -216,7 +216,7 @@ impl EditorApp {
     fn new(initial_level: Option<&Path>, top_down: bool) -> Result<Self, String> {
         let mut state = EditorState::new(initial_level)?;
         if top_down {
-            state.view_mode = EditorViewMode::TopDownGrid;
+            state.view_mode = EditorViewMode::cad_for_perspective(state.level.perspective);
         }
         let svg_library = SvgLibrary::new().map_err(|e| format!("Failed to load SVGs: {e}"))?;
         Ok(Self {
@@ -295,32 +295,72 @@ impl EditorApp {
             })
         };
 
-        let is_iso = self.state.view_mode == EditorViewMode::Isometric2To1;
-        if is_iso {
-            let iso = self.state.aligned_iso_camera_hidpi(viewport, canvas_rect, ppp);
-            let snapshot = self.state.build_preview_snapshot();
-            let aoi_pose = AoiRigState::sample_animation_frame(AoiAnimState::Idle, 0, 8);
-            let telemetry = AudioTelemetry::default();
-            let (base_scene, emissive_scene) = self.scene_composer.compose_with_camera(
-                &snapshot,
-                &aoi_pose,
-                &telemetry,
-                viewport,
-                iso,
-                &self.svg_library,
-            );
-            if let Err(err) = gpu.vector_renderer.render_to_view(
-                &gpu.device,
-                &gpu.queue,
-                &frame_view,
-                gpu.surface_config.format,
-                width,
-                height,
-                base_scene,
-                emissive_scene,
-            ) {
-                log::error!("vector_renderer.render_to_view error: {err}");
+        let is_live_vec = self.state.view_mode.is_live_vector();
+        match self.state.view_mode {
+            EditorViewMode::Isometric2To1 => {
+                let iso = self.state.aligned_iso_camera_hidpi(viewport, canvas_rect, ppp);
+                let snapshot = self.state.build_preview_snapshot();
+                let aoi_pose = AoiRigState::sample_animation_frame(AoiAnimState::Idle, 0, 8);
+                let telemetry = AudioTelemetry::default();
+                let (base_scene, emissive_scene) = self.scene_composer.compose_with_camera(
+                    &snapshot,
+                    &aoi_pose,
+                    &telemetry,
+                    viewport,
+                    iso,
+                    &self.svg_library,
+                );
+                if let Err(err) = gpu.vector_renderer.render_to_view(
+                    &gpu.device,
+                    &gpu.queue,
+                    &frame_view,
+                    gpu.surface_config.format,
+                    width,
+                    height,
+                    base_scene,
+                    emissive_scene,
+                ) {
+                    log::error!("vector_renderer.render_to_view error: {err}");
+                }
             }
+            EditorViewMode::SideScroll25D => {
+                let cam = self
+                    .state
+                    .aligned_sidescroll_camera_hidpi(viewport, canvas_rect, ppp);
+                let snapshot = self.state.build_preview_snapshot();
+                let mut vis_state = self.state.build_sidescroll_visual_state();
+                vis_state.content_rect_px = Some([
+                    canvas_rect.min.x * ppp,
+                    canvas_rect.min.y * ppp,
+                    canvas_rect.max.x * ppp,
+                    canvas_rect.max.y * ppp,
+                ]);
+                let aoi_pose = AoiRigState::sample_animation_frame(AoiAnimState::Idle, 0, 8);
+                let telemetry = AudioTelemetry::default();
+                let (base_scene, emissive_scene) = self.scene_composer.compose_sidescroll_level(
+                    &self.state.level,
+                    &snapshot,
+                    &vis_state,
+                    &aoi_pose,
+                    &telemetry,
+                    viewport,
+                    cam,
+                    &self.svg_library,
+                );
+                if let Err(err) = gpu.vector_renderer.render_to_view(
+                    &gpu.device,
+                    &gpu.queue,
+                    &frame_view,
+                    gpu.surface_config.format,
+                    width,
+                    height,
+                    base_scene,
+                    emissive_scene,
+                ) {
+                    log::error!("vector_renderer.render_to_view error: {err}");
+                }
+            }
+            EditorViewMode::TopDownGrid | EditorViewMode::OrthoSchematic => {}
         }
 
         gpu.egui_state
@@ -361,7 +401,7 @@ impl EditorApp {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: if is_iso {
+                        load: if is_live_vec {
                             wgpu::LoadOp::Load
                         } else {
                             wgpu::LoadOp::Clear(wgpu::Color {
@@ -462,7 +502,13 @@ fn run_headless_screenshot(
 ) -> Result<(), String> {
     let mut state = EditorState::new(initial_level)?;
     if top_down {
-        state.view_mode = EditorViewMode::TopDownGrid;
+        state.view_mode = EditorViewMode::cad_for_perspective(state.level.perspective);
+    }
+    if state.level.perspective == game_data::StagePerspective::SideScroll25D
+        && !state.level.beat_platforms.is_empty()
+    {
+        state.selection = Selection::BeatPlatform(0);
+        state.inspector_tab = InspectorTab::SelectedEntity;
     }
 
     // Select a NoiseGateTurret (or first enemy) so the Inspector showcases per-enemy overrides
@@ -566,33 +612,72 @@ fn run_headless_screenshot(
 
     let mut full_output = final_output.expect("egui pass ran");
     let ppp = full_output.pixels_per_point;
-    let is_iso = state.view_mode == EditorViewMode::Isometric2To1;
-    if is_iso {
-        let viewport = Vec2::new(SCREENSHOT_WIDTH as f32, SCREENSHOT_HEIGHT as f32);
-        let iso = state.aligned_iso_camera_hidpi(viewport, canvas_rect, ppp);
-        let snapshot = state.build_preview_snapshot();
-        let aoi_pose = AoiRigState::sample_animation_frame(AoiAnimState::Idle, 0, 8);
-        let telemetry = AudioTelemetry::default();
-        let (base_scene, emissive_scene) = scene_composer.compose_with_camera(
-            &snapshot,
-            &aoi_pose,
-            &telemetry,
-            viewport,
-            iso,
-            &svg_library,
-        );
-        vector_renderer
-            .render_to_view(
-                &gpu.device,
-                &gpu.queue,
-                &offscreen_view,
-                offscreen_format,
-                SCREENSHOT_WIDTH,
-                SCREENSHOT_HEIGHT,
-                base_scene,
-                emissive_scene,
-            )
-            .map_err(|e| format!("render_to_view failed: {e}"))?;
+    let is_live_vec = state.view_mode.is_live_vector();
+    match state.view_mode {
+        EditorViewMode::Isometric2To1 => {
+            let viewport = Vec2::new(SCREENSHOT_WIDTH as f32, SCREENSHOT_HEIGHT as f32);
+            let iso = state.aligned_iso_camera_hidpi(viewport, canvas_rect, ppp);
+            let snapshot = state.build_preview_snapshot();
+            let aoi_pose = AoiRigState::sample_animation_frame(AoiAnimState::Idle, 0, 8);
+            let telemetry = AudioTelemetry::default();
+            let (base_scene, emissive_scene) = scene_composer.compose_with_camera(
+                &snapshot,
+                &aoi_pose,
+                &telemetry,
+                viewport,
+                iso,
+                &svg_library,
+            );
+            vector_renderer
+                .render_to_view(
+                    &gpu.device,
+                    &gpu.queue,
+                    &offscreen_view,
+                    offscreen_format,
+                    SCREENSHOT_WIDTH,
+                    SCREENSHOT_HEIGHT,
+                    base_scene,
+                    emissive_scene,
+                )
+                .map_err(|e| format!("render_to_view failed: {e}"))?;
+        }
+        EditorViewMode::SideScroll25D => {
+            let viewport = Vec2::new(SCREENSHOT_WIDTH as f32, SCREENSHOT_HEIGHT as f32);
+            let cam = state.aligned_sidescroll_camera_hidpi(viewport, canvas_rect, ppp);
+            let snapshot = state.build_preview_snapshot();
+            let mut vis_state = state.build_sidescroll_visual_state();
+            vis_state.content_rect_px = Some([
+                canvas_rect.min.x * ppp,
+                canvas_rect.min.y * ppp,
+                canvas_rect.max.x * ppp,
+                canvas_rect.max.y * ppp,
+            ]);
+            let aoi_pose = AoiRigState::sample_animation_frame(AoiAnimState::Idle, 0, 8);
+            let telemetry = AudioTelemetry::default();
+            let (base_scene, emissive_scene) = scene_composer.compose_sidescroll_level(
+                &state.level,
+                &snapshot,
+                &vis_state,
+                &aoi_pose,
+                &telemetry,
+                viewport,
+                cam,
+                &svg_library,
+            );
+            vector_renderer
+                .render_to_view(
+                    &gpu.device,
+                    &gpu.queue,
+                    &offscreen_view,
+                    offscreen_format,
+                    SCREENSHOT_WIDTH,
+                    SCREENSHOT_HEIGHT,
+                    base_scene,
+                    emissive_scene,
+                )
+                .map_err(|e| format!("render_to_view failed: {e}"))?;
+        }
+        EditorViewMode::TopDownGrid | EditorViewMode::OrthoSchematic => {}
     }
 
     let tris = egui_ctx.tessellate(
@@ -624,7 +709,7 @@ fn run_headless_screenshot(
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: if is_iso {
+                    load: if is_live_vec {
                         wgpu::LoadOp::Load
                     } else {
                         wgpu::LoadOp::Clear(wgpu::Color {

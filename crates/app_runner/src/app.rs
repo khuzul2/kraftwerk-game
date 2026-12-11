@@ -12,14 +12,14 @@ use anim_rig::{AoiRigPose, AoiRigState};
 use engine_core::{GameWorld, RenderSnapshot, SimInput, SIM_DT, SIM_DT_F64};
 use game_data::{
     Act1ZoneId, AoiAnimState, AoiExpression, DarkScale, DrumInstrument, EnemyKind, GameSettings,
-    LevelDefinition, LevelRegistry, PatchCartridge, SaveProfile, SynthEngine,
+    LevelDefinition, PatchCartridge, SaveProfile, SynthEngine,
 };
 use glam::Vec2;
 use synth_dsp::telemetry::AudioTelemetry;
 use synth_dsp::{AudioBackendMode, AudioHandle, DspMessage, DspSfx, SynthEngineCore};
 use vector_render::{
-    studio_aware_camera, HeadlessGpu, Isometric2To1, RenderEffectsConfig, SceneComposer,
-    SvgLibrary, VectorGpuRenderer,
+    hit_test_studio_hotspot, studio_aware_camera, HeadlessGpu, Isometric2To1, RenderEffectsConfig,
+    SceneComposer, SideScrollCamera, StudioHotspotId, SvgLibrary, VectorGpuRenderer,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -78,10 +78,12 @@ pub struct KraftwerkSession {
     pub scene_composer: SceneComposer,
     pub svg_library: SvgLibrary,
     pub telemetry: AudioTelemetry,
+    pub side_camera: SideScrollCamera,
     pub sim_accum: f64,
     pub persist_to_disk: bool,
     pub quit_requested: bool,
     pub custom_level: Option<LevelDefinition>,
+    pending_channel_toggles: [bool; 8],
     prev_zone: Act1ZoneId,
     prev_calibrator_beat: Option<u64>,
     soundcheck_pulse_ticks: u16,
@@ -167,6 +169,7 @@ impl KraftwerkSession {
         }
         let svg_library = SvgLibrary::new().map_err(|e| format!("Failed to load SVGs: {e}"))?;
         let prev_zone = world.zone();
+        let side_camera = SideScrollCamera::new(snap.player.pos);
 
         Ok(Self {
             world,
@@ -178,10 +181,12 @@ impl KraftwerkSession {
             scene_composer: SceneComposer::new(),
             svg_library,
             telemetry: AudioTelemetry::default(),
+            side_camera,
             sim_accum: 0.0,
             persist_to_disk,
             quit_requested: false,
             custom_level,
+            pending_channel_toggles: [false; 8],
             prev_zone,
             prev_calibrator_beat: None,
             soundcheck_pulse_ticks: 0,
@@ -265,12 +270,14 @@ impl KraftwerkSession {
         }
     }
 
-    /// Processes peripheral inputs, hotkeys, MIDI CCs, and deterministic 120 Hz ticks.
+    /// Processes peripheral inputs, hotkeys, MIDI CCs, and deterministic 120 Hz ticks,
+    /// combining `text_edit_focused` with `egui_wants_keyboard` to prevent 1-frame focus lag.
     pub fn step_frame(
         &mut self,
         frame_dt: f64,
         viewport: Vec2,
         egui_wants_pointer: bool,
+        egui_wants_keyboard: bool,
     ) -> FrameControlFlags {
         let clamped_dt = frame_dt.clamp(0.0, 0.1);
         self.ui_state.anim_time_secs += clamped_dt;
@@ -282,7 +289,7 @@ impl KraftwerkSession {
 
         self.input.poll_peripherals();
 
-        let text_edit_focused = self.ui_state.text_edit_focused;
+        let text_edit_focused = self.ui_state.text_edit_focused || egui_wants_keyboard;
         let studio_daw_open = self.ui_state.app_screen == AppScreen::InGame
             && !self.ui_state.settings_open
             && self.world.is_in_studio()
@@ -321,10 +328,21 @@ impl KraftwerkSession {
             if let Some(track_key) = hotkeys.select_daw_track {
                 match track_key {
                     0 => self.ui_state.daw.track = DawTrack::Drums,
-                    1..=4 => {
-                        let slot = (track_key - 1) as usize;
-                        self.ui_state.selected_slot = slot;
-                        self.ui_state.daw.track = DawTrack::Synth(slot);
+                    1 => {
+                        self.ui_state.selected_slot = 1;
+                        self.ui_state.daw.track = DawTrack::Synth(1);
+                    }
+                    2 => {
+                        self.ui_state.selected_slot = 0;
+                        self.ui_state.daw.track = DawTrack::Synth(0);
+                    }
+                    3 => {
+                        self.ui_state.selected_slot = 2;
+                        self.ui_state.daw.track = DawTrack::Synth(2);
+                    }
+                    4 => {
+                        self.ui_state.selected_slot = 3;
+                        self.ui_state.daw.track = DawTrack::Synth(3);
                     }
                     _ => {}
                 }
@@ -346,6 +364,15 @@ impl KraftwerkSession {
                             self.ui_state.workbench_open = false;
                             self.ui_state.text_edit_focused = false;
                             clear_egui_focus = true;
+                        } else if self.world.zone() == Act1ZoneId::NeukoellnWgStudio
+                            && (self.ui_state.studio_corkboard_open
+                                || self.ui_state.studio_spectrum_monitor_open
+                                || self.ui_state.daw.upgrades_popover_open)
+                        {
+                            self.ui_state.studio_corkboard_open = false;
+                            self.ui_state.daw.intel_popover_open = false;
+                            self.ui_state.studio_spectrum_monitor_open = false;
+                            self.ui_state.daw.upgrades_popover_open = false;
                         } else {
                             self.ui_state.app_screen = AppScreen::Paused;
                             self.input.clear_focus_loss();
@@ -395,9 +422,38 @@ impl KraftwerkSession {
             && !self.ui_state.settings_open
             && self.ui_state.app_screen == AppScreen::InGame
             && self.world.is_in_studio()
-            && self.ui_state.workbench_open
         {
             self.trigger_soundcheck_pulse(self.ui_state.selected_slot);
+        }
+
+        // Fixed 2D Illustrated Studio Hub hotspot hover & click routing
+        if self.ui_state.app_screen == AppScreen::InGame
+            && !self.ui_state.settings_open
+            && self.world.zone() == Act1ZoneId::NeukoellnWgStudio
+        {
+            if !egui_wants_pointer {
+                let mouse_px = self.input.mouse_pos_px();
+                let mouse_norm = Vec2::new(
+                    mouse_px.x / viewport.x.max(1.0),
+                    mouse_px.y / viewport.y.max(1.0),
+                );
+                if let Some((hotspot, rect)) = hit_test_studio_hotspot(mouse_norm) {
+                    self.ui_state.hovered_studio_hotspot = Some(hotspot);
+                    self.ui_state.hovered_studio_rect = Some(rect);
+                    if self.input.take_studio_lmb_click() {
+                        self.handle_studio_hotspot_click(hotspot);
+                    }
+                } else {
+                    self.ui_state.hovered_studio_hotspot = None;
+                    self.ui_state.hovered_studio_rect = None;
+                }
+            } else {
+                self.ui_state.hovered_studio_hotspot = None;
+                self.ui_state.hovered_studio_rect = None;
+            }
+        } else {
+            self.ui_state.hovered_studio_hotspot = None;
+            self.ui_state.hovered_studio_rect = None;
         }
 
         // Apply incoming MIDI CC knob tweaks onto selected slot ONLY in Studio (Stage Lock-In!)
@@ -475,6 +531,77 @@ impl KraftwerkSession {
         }
     }
 
+    fn handle_studio_hotspot_click(&mut self, hotspot: StudioHotspotId) {
+        self.ui_state.selected_studio_hotspot = Some(hotspot);
+        match hotspot {
+            StudioHotspotId::AnechoicDoor => {
+                self.apply_ui_actions(vec![UiAction::EnterAnechoicChamber]);
+            }
+            StudioHotspotId::StageCorkboard => {
+                let open = !self.ui_state.studio_corkboard_open;
+                self.ui_state.studio_corkboard_open = open;
+                self.ui_state.daw.intel_popover_open = open;
+                self.ui_state.studio_spectrum_monitor_open = false;
+                self.ui_state.daw.upgrades_popover_open = false;
+            }
+            StudioHotspotId::DrumMachine => {
+                self.ui_state.workbench_open = true;
+                self.ui_state.daw.track = DawTrack::Drums;
+                self.ui_state.studio_corkboard_open = false;
+                self.ui_state.daw.intel_popover_open = false;
+                self.ui_state.studio_spectrum_monitor_open = false;
+                self.ui_state.daw.upgrades_popover_open = false;
+            }
+            StudioHotspotId::LeadSynth => {
+                self.ui_state.workbench_open = true;
+                self.ui_state.selected_slot = 1;
+                self.ui_state.daw.track = DawTrack::Synth(1);
+                self.ui_state.studio_corkboard_open = false;
+                self.ui_state.daw.intel_popover_open = false;
+                self.ui_state.studio_spectrum_monitor_open = false;
+                self.ui_state.daw.upgrades_popover_open = false;
+            }
+            StudioHotspotId::BassSynth => {
+                self.ui_state.workbench_open = true;
+                self.ui_state.selected_slot = 0;
+                self.ui_state.daw.track = DawTrack::Synth(0);
+                self.ui_state.studio_corkboard_open = false;
+                self.ui_state.daw.intel_popover_open = false;
+                self.ui_state.studio_spectrum_monitor_open = false;
+                self.ui_state.daw.upgrades_popover_open = false;
+            }
+            StudioHotspotId::PadSynth => {
+                self.ui_state.workbench_open = true;
+                self.ui_state.selected_slot = 2;
+                self.ui_state.daw.track = DawTrack::Synth(2);
+                self.ui_state.studio_corkboard_open = false;
+                self.ui_state.daw.intel_popover_open = false;
+                self.ui_state.studio_spectrum_monitor_open = false;
+                self.ui_state.daw.upgrades_popover_open = false;
+            }
+            StudioHotspotId::StudioMonitors => {
+                let open = !self.ui_state.studio_spectrum_monitor_open;
+                self.ui_state.studio_spectrum_monitor_open = open;
+                self.ui_state.studio_corkboard_open = false;
+                self.ui_state.daw.intel_popover_open = false;
+                self.ui_state.daw.upgrades_popover_open = false;
+            }
+            StudioHotspotId::UpgradesRack => {
+                let open = !self.ui_state.daw.upgrades_popover_open;
+                self.ui_state.daw.upgrades_popover_open = open;
+                self.ui_state.studio_corkboard_open = false;
+                self.ui_state.daw.intel_popover_open = false;
+                self.ui_state.studio_spectrum_monitor_open = false;
+            }
+            StudioHotspotId::ReservedRacks => {
+                self.ui_state.set_status(
+                    "Slots 5-8 (ARP / FX / MOD / MASTER) unlock in Acts II-V!",
+                    true,
+                );
+            }
+        }
+    }
+
     fn step_one_tick(
         &mut self,
         viewport: Vec2,
@@ -483,9 +610,28 @@ impl KraftwerkSession {
         consume_edges: bool,
     ) {
         let pre_snap = self.world.snapshot();
+        if let Some(ss) = pre_snap.sidescroll.as_ref() {
+            if self.side_camera.pos.distance(pre_snap.player.pos) > 12.0 {
+                self.side_camera = SideScrollCamera::new(pre_snap.player.pos);
+            }
+            self.side_camera.update(
+                pre_snap.player.pos,
+                pre_snap.player.vel,
+                ss.player_facing,
+                ss.player_grounded,
+                ss.vista_zoom_target,
+                ss.camera_bounds,
+                SIM_DT,
+            );
+        }
+        let side_cam_proj = pre_snap
+            .sidescroll
+            .as_ref()
+            .map(|_| self.side_camera.projection(viewport));
         let iso = camera_for_session_frame(&pre_snap, viewport, self.ui_state.workbench_open);
         let mut sim_input = self.input.build_sim_input(&SimInputContext {
             iso: &iso,
+            side_cam: side_cam_proj.as_ref(),
             viewport,
             player_pos: pre_snap.player.pos,
             workbench_open: self.ui_state.workbench_open,
@@ -493,15 +639,25 @@ impl KraftwerkSession {
             egui_wants_keyboard,
             consume_edges,
         });
-
-        // Interact near Workbench desk in Studio toggles Studio Console
-        if sim_input.interact_pressed && pre_snap.zone == Act1ZoneId::NeukoellnWgStudio {
-            if let Some(wb_pos) = pre_snap.workbench_pos {
-                if pre_snap.player.pos.distance(wb_pos) <= 2.2 {
-                    self.ui_state.workbench_open = !self.ui_state.workbench_open;
-                    sim_input.workbench_open = self.ui_state.workbench_open;
-                }
+        for ch in 0..8 {
+            if self.pending_channel_toggles[ch] {
+                sim_input.channel_toggle_pressed[ch] = true;
+                self.pending_channel_toggles[ch] = false;
             }
+        }
+
+        // Fixed 2D Studio Hub isolation: zero traversal/combat inputs in NeukoellnWgStudio
+        // while keeping [T] / DAW soundcheck audition triggers below intact.
+        if pre_snap.zone == Act1ZoneId::NeukoellnWgStudio {
+            sim_input.move_vec = Vec2::ZERO;
+            sim_input.jump_pressed = false;
+            sim_input.jump_held = false;
+            sim_input.climb_axis = 0.0;
+            sim_input.dash_pressed = false;
+            sim_input.interact_pressed = false;
+            sim_input.bass_guard_held = false;
+            sim_input.slot_held = [false; 4];
+            sim_input.slot_just_pressed = [false; 4];
         }
 
         // Soundcheck [FIRE SOUNDCHECK (T)] helper inside Studio
@@ -529,8 +685,8 @@ impl KraftwerkSession {
 
         let post_snap = self.world.snapshot();
 
-        // P0-1: Always force Studio Console closed whenever outside NeukoellnWgStudio
-        if post_snap.zone != Act1ZoneId::NeukoellnWgStudio {
+        // P0-1: Always force Studio DAW closed whenever outside Studio or Anechoic Chamber
+        if !post_snap.zone.is_studio_or_sandbox() {
             self.ui_state.workbench_open = false;
             self.ui_state.text_edit_focused = false;
         }
@@ -603,7 +759,11 @@ impl KraftwerkSession {
                 UiAction::ContinueCampaign => {
                     self.ui_state.app_screen = AppScreen::InGame;
                     self.ui_state.settings_open = false;
-                    self.ui_state.workbench_open = true;
+                    self.ui_state.workbench_open = false;
+                    self.ui_state.studio_corkboard_open = false;
+                    self.ui_state.studio_spectrum_monitor_open = false;
+                    self.ui_state.hovered_studio_hotspot = None;
+                    self.ui_state.selected_studio_hotspot = None;
                     self.ui_state.daw.track = DawTrack::Drums;
                     self.ui_state.daw.intel_popover_open = false;
                     self.ui_state.daw.upgrades_popover_open = false;
@@ -635,7 +795,11 @@ impl KraftwerkSession {
                     self.ui_state.selected_upcoming_stage = Act1ZoneId::Stage1SpaetiRain;
                     self.ui_state.app_screen = AppScreen::InGame;
                     self.ui_state.settings_open = false;
-                    self.ui_state.workbench_open = true;
+                    self.ui_state.workbench_open = false;
+                    self.ui_state.studio_corkboard_open = false;
+                    self.ui_state.studio_spectrum_monitor_open = false;
+                    self.ui_state.hovered_studio_hotspot = None;
+                    self.ui_state.selected_studio_hotspot = None;
                     self.ui_state.daw.track = DawTrack::Drums;
                     self.ui_state.daw.intel_popover_open = false;
                     self.ui_state.daw.upgrades_popover_open = false;
@@ -663,12 +827,42 @@ impl KraftwerkSession {
                     if self.world.enter_stage(zone) {
                         self.ui_state.app_screen = AppScreen::InGame;
                         self.ui_state.workbench_open = false;
+                        self.ui_state.studio_corkboard_open = false;
+                        self.ui_state.studio_spectrum_monitor_open = false;
+                        self.ui_state.hovered_studio_hotspot = None;
+                        self.ui_state.selected_studio_hotspot = None;
                         self.ui_state.settings_open = false;
                         self.ui_state.confirm_new_game = false;
                         self.ui_state.show_player_down_banner = false;
                         self.ui_state.text_edit_focused = false;
                         self.input.clear_edge_triggers();
+                        self.side_camera = SideScrollCamera::new(self.world.snapshot().player.pos);
                         self.save_profile_if_persisting();
+                        if let Some(audio) = self.audio.as_mut() {
+                            let _ = audio.send(DspMessage::SetPauseMuffle(false));
+                            sync_rack_to_audio(&self.world, audio);
+                            sync_settings_for_world(
+                                &self.ui_state.settings,
+                                &self.world,
+                                self.custom_level.as_ref(),
+                                audio,
+                            );
+                        }
+                        self.prev_zone = self.world.zone();
+                    }
+                }
+                UiAction::EnterAnechoicChamber => {
+                    if self.world.enter_stage(Act1ZoneId::AnechoicChamber) {
+                        self.ui_state.app_screen = AppScreen::InGame;
+                        self.ui_state.workbench_open = false;
+                        self.ui_state.studio_corkboard_open = false;
+                        self.ui_state.studio_spectrum_monitor_open = false;
+                        self.ui_state.hovered_studio_hotspot = None;
+                        self.ui_state.selected_studio_hotspot = None;
+                        self.ui_state.settings_open = false;
+                        self.ui_state.text_edit_focused = false;
+                        self.input.clear_edge_triggers();
+                        self.side_camera = SideScrollCamera::new(self.world.snapshot().player.pos);
                         if let Some(audio) = self.audio.as_mut() {
                             let _ = audio.send(DspMessage::SetPauseMuffle(false));
                             sync_rack_to_audio(&self.world, audio);
@@ -684,7 +878,11 @@ impl KraftwerkSession {
                 }
                 UiAction::ReturnToStudio => {
                     self.ui_state.app_screen = AppScreen::InGame;
-                    self.ui_state.workbench_open = true;
+                    self.ui_state.workbench_open = false;
+                    self.ui_state.studio_corkboard_open = false;
+                    self.ui_state.studio_spectrum_monitor_open = false;
+                    self.ui_state.hovered_studio_hotspot = None;
+                    self.ui_state.selected_studio_hotspot = None;
                     self.ui_state.daw.track = DawTrack::Drums;
                     self.ui_state.daw.intel_popover_open = false;
                     self.ui_state.daw.upgrades_popover_open = false;
@@ -800,6 +998,11 @@ impl KraftwerkSession {
                         if !self.ui_state.workbench_open {
                             self.ui_state.text_edit_focused = false;
                         }
+                    }
+                }
+                UiAction::ToggleChannel(ch) => {
+                    if ch < 8 {
+                        self.pending_channel_toggles[ch] = true;
                     }
                 }
                 UiAction::SelectSlot(slot) => {
@@ -1162,10 +1365,14 @@ impl KraftwerkApp {
         let viewport = Vec2::new(width as f32, height as f32);
 
         let egui_wants_pointer = gpu.egui_ctx.egui_wants_pointer_input();
+        let egui_wants_keyboard = gpu.egui_ctx.egui_wants_keyboard_input();
 
-        let ctrl_flags = self
-            .session
-            .step_frame(frame_dt, viewport, egui_wants_pointer);
+        let ctrl_flags = self.session.step_frame(
+            frame_dt,
+            viewport,
+            egui_wants_pointer,
+            egui_wants_keyboard,
+        );
         if ctrl_flags.quit_requested {
             event_loop.exit();
             return;
@@ -1197,18 +1404,51 @@ impl KraftwerkApp {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        // 1. Compose & render 2:1 isometric vector scene + half-res bloom
+        // 1. Compose & render Fixed 2D Studio, 2.5D Side-Scroll, or legacy 2:1 Isometric scene
         let snapshot = self.session.world.snapshot();
-        let iso =
-            camera_for_session_frame(&snapshot, viewport, self.session.ui_state.workbench_open);
-        let (base_scene, emissive_scene) = self.session.scene_composer.compose_with_camera(
-            &snapshot,
-            &self.session.aoi_pose,
-            &self.session.telemetry,
-            viewport,
-            iso,
-            &self.session.svg_library,
-        );
+        let (base_scene, emissive_scene) = if snapshot.zone == Act1ZoneId::NeukoellnWgStudio
+            && self.session.ui_state.app_screen != AppScreen::MainMenu
+        {
+            self.session.scene_composer.compose_studio_2d(
+                viewport,
+                1,
+                self.session.ui_state.hovered_studio_hotspot,
+                self.session.ui_state.selected_studio_hotspot,
+                snapshot.spectrum.channel_active,
+                &self.session.telemetry,
+                snapshot.clock.beat_phase as f32,
+                self.session.ui_state.anim_time_secs as f32,
+                snapshot.player.palette,
+            )
+        } else if let Some(ss) = snapshot.sidescroll.as_ref() {
+            if self.session.side_camera.pos.distance(snapshot.player.pos) > 12.0 {
+                self.session.side_camera = SideScrollCamera::new(snapshot.player.pos);
+            }
+            let cam = self.session.side_camera.projection(viewport);
+            self.session.scene_composer.compose_sidescroll_with_camera(
+                &snapshot,
+                ss,
+                &self.session.aoi_pose,
+                &self.session.telemetry,
+                viewport,
+                cam,
+                &self.session.svg_library,
+            )
+        } else {
+            let iso = camera_for_session_frame(
+                &snapshot,
+                viewport,
+                self.session.ui_state.workbench_open,
+            );
+            self.session.scene_composer.compose_with_camera(
+                &snapshot,
+                &self.session.aoi_pose,
+                &self.session.telemetry,
+                viewport,
+                iso,
+                &self.session.svg_library,
+            )
+        };
 
         if let Err(err) = gpu.vector_renderer.render_to_view(
             &gpu.device,
@@ -1368,7 +1608,9 @@ impl ApplicationHandler for KraftwerkApp {
                     if matches!(key_ev.physical_key, PhysicalKey::Code(KeyCode::Tab))
             );
             let allow_egui = !is_tab
-                || (self.session.ui_state.workbench_open && self.session.ui_state.text_edit_focused);
+                || (self.session.ui_state.workbench_open
+                    && (self.session.ui_state.text_edit_focused
+                        || gpu.egui_ctx.egui_wants_keyboard_input()));
             let egui_resp = if allow_egui {
                 gpu.egui_state.on_window_event(&gpu.window, &event)
             } else {
@@ -1569,6 +1811,20 @@ impl HeadlessRenderCtx {
             &mut self.telem_in,
         );
         let snap = session.world.snapshot();
+        if let Some(ss) = snap.sidescroll.as_ref() {
+            if session.side_camera.pos.distance(snap.player.pos) > 12.0 {
+                session.side_camera = SideScrollCamera::new(snap.player.pos);
+            }
+            session.side_camera.update(
+                snap.player.pos,
+                snap.player.vel,
+                ss.player_facing,
+                ss.player_grounded,
+                ss.vista_zoom_target,
+                ss.camera_bounds,
+                SIM_DT,
+            );
+        }
         session.scene_composer.update_effects(
             &snap,
             session.effects_config(),
@@ -1594,19 +1850,49 @@ impl HeadlessRenderCtx {
         let telemetry = *self.telem_out.read();
         session.telemetry = telemetry;
         let viewport = Vec2::new(DEFAULT_WIDTH as f32, DEFAULT_HEIGHT as f32);
-        let iso =
-            camera_for_session_frame(&snapshot, viewport, session.ui_state.workbench_open);
 
         self.vector_renderer
             .set_bloom_intensity(session.ui_state.settings.bloom_intensity);
-        let (base_scene, emissive_scene) = session.scene_composer.compose_with_camera(
-            &snapshot,
-            &session.aoi_pose,
-            &telemetry,
-            viewport,
-            iso,
-            &session.svg_library,
-        );
+        let (base_scene, emissive_scene) = if snapshot.zone == Act1ZoneId::NeukoellnWgStudio
+            && session.ui_state.app_screen != AppScreen::MainMenu
+        {
+            session.scene_composer.compose_studio_2d(
+                viewport,
+                1,
+                session.ui_state.hovered_studio_hotspot,
+                session.ui_state.selected_studio_hotspot,
+                snapshot.spectrum.channel_active,
+                &telemetry,
+                snapshot.clock.beat_phase as f32,
+                session.ui_state.anim_time_secs as f32,
+                snapshot.player.palette,
+            )
+        } else if let Some(ss) = snapshot.sidescroll.as_ref() {
+            if session.side_camera.pos.distance(snapshot.player.pos) > 12.0 {
+                session.side_camera = SideScrollCamera::new(snapshot.player.pos);
+            }
+            let cam = session.side_camera.projection(viewport);
+            session.scene_composer.compose_sidescroll_with_camera(
+                &snapshot,
+                ss,
+                &session.aoi_pose,
+                &telemetry,
+                viewport,
+                cam,
+                &session.svg_library,
+            )
+        } else {
+            let iso =
+                camera_for_session_frame(&snapshot, viewport, session.ui_state.workbench_open);
+            session.scene_composer.compose_with_camera(
+                &snapshot,
+                &session.aoi_pose,
+                &telemetry,
+                viewport,
+                iso,
+                &session.svg_library,
+            )
+        };
 
         let offscreen_format = wgpu::TextureFormat::Rgba8Unorm;
         self.vector_renderer
@@ -1644,7 +1930,7 @@ impl HeadlessRenderCtx {
         };
 
         let mut full_output = None;
-        for pass_idx in 0..2 {
+        for pass_idx in 0..3 {
             let raw_input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -1666,7 +1952,7 @@ impl HeadlessRenderCtx {
                 self.egui_renderer.free_texture(id);
             }
             out.textures_delta.clear();
-            if pass_idx == 1 {
+            if pass_idx == 2 {
                 full_output = Some(out);
             }
         }
@@ -1771,39 +2057,79 @@ fn smart_bot_input(snap: &RenderSnapshot, tick: u32) -> SimInput {
     let mut aim_world = snap.player.pos + Vec2::X;
     let mut fire_sub = false;
     let mut fire_lead = false;
+    let mut jump_pressed = false;
+    let mut jump_held = false;
+    let mut climb_axis = 0.0_f32;
 
     if let Some(t) = target {
         aim_world = t.pos;
         let to_t = t.pos - snap.player.pos;
         let dist = to_t.length();
-        let dir = to_t.normalize_or_zero();
-        let tang = Vec2::new(-dir.y, dir.x) * if (tick / 45).is_multiple_of(2) { 0.45 } else { -0.45 };
-        if dist > 2.9 {
-            move_vec = (dir + tang * 0.5).normalize_or_zero();
-        } else if dist < 1.6 {
-            move_vec = (-dir + tang).normalize_or_zero();
-        } else {
-            move_vec = tang;
-        }
-
-        if let Some(surge) = snap.rail_surge {
-            if (surge.active || surge.telegraphing)
-                && snap.player.pos.y >= surge.y_min - 0.6
-                && snap.player.pos.y <= surge.y_max + 0.6
-            {
-                move_vec.y = if snap.player.pos.y >= 0.0 { -1.0 } else { 1.0 };
+        if let Some(ss) = snap.sidescroll.as_ref() {
+            let dx = t.pos.x - snap.player.pos.x;
+            let dy = t.pos.y - snap.player.pos.y;
+            if dx.abs() > 2.4 {
+                move_vec.x = dx.signum();
+            } else if dist < 1.5 {
+                move_vec.x = -dx.signum();
             }
-        }
-
-        if (t.gate_threshold > 0.0 && !t.gate_breached) || t.shield > 0.0 {
-            if dist > 2.6 {
-                move_vec = dir;
+            if dy > 1.2 {
+                if let Some(lad) = ss.ladders.iter().min_by(|a, b| {
+                    (a.x - snap.player.pos.x)
+                        .abs()
+                        .total_cmp(&(b.x - snap.player.pos.x).abs())
+                }) {
+                    if (lad.x - snap.player.pos.x).abs() < 4.5 {
+                        move_vec.x = (lad.x - snap.player.pos.x).signum();
+                    }
+                    if (lad.x - snap.player.pos.x).abs() < 0.75 {
+                        climb_axis = 1.0;
+                    }
+                }
+                if ss.player_grounded && tick.is_multiple_of(35) {
+                    jump_pressed = true;
+                    jump_held = true;
+                }
             }
-            fire_sub = true;
-        } else {
-            fire_lead = true;
-            if dist < 3.2 && tick.is_multiple_of(28) {
+            if (t.gate_threshold > 0.0 && !t.gate_breached) || t.shield > 0.0 {
                 fire_sub = true;
+            } else {
+                fire_lead = true;
+                if dist < 3.4 && tick.is_multiple_of(28) {
+                    fire_sub = true;
+                }
+            }
+        } else {
+            let dir = to_t.normalize_or_zero();
+            let tang = Vec2::new(-dir.y, dir.x)
+                * if (tick / 45).is_multiple_of(2) { 0.45 } else { -0.45 };
+            if dist > 2.9 {
+                move_vec = (dir + tang * 0.5).normalize_or_zero();
+            } else if dist < 1.6 {
+                move_vec = (-dir + tang).normalize_or_zero();
+            } else {
+                move_vec = tang;
+            }
+
+            if let Some(surge) = snap.rail_surge {
+                if (surge.active || surge.telegraphing)
+                    && snap.player.pos.y >= surge.y_min - 0.6
+                    && snap.player.pos.y <= surge.y_max + 0.6
+                {
+                    move_vec.y = if snap.player.pos.y >= 0.0 { -1.0 } else { 1.0 };
+                }
+            }
+
+            if (t.gate_threshold > 0.0 && !t.gate_breached) || t.shield > 0.0 {
+                if dist > 2.6 {
+                    move_vec = dir;
+                }
+                fire_sub = true;
+            } else {
+                fire_lead = true;
+                if dist < 3.2 && tick.is_multiple_of(28) {
+                    fire_sub = true;
+                }
             }
         }
     }
@@ -1820,11 +2146,14 @@ fn smart_bot_input(snap: &RenderSnapshot, tick: u32) -> SimInput {
         ],
         dash_pressed: tick.is_multiple_of(80),
         drop_overload_pressed: snap.player.crowd_resonance >= 100.0,
+        jump_pressed,
+        jump_held,
+        climb_axis,
         ..Default::default()
     }
 }
 
-/// Runs the automated 8-screenshot Act I + Studio DAW + Custom Map playtest session (`--playtest-session <dir>`).
+/// Runs the automated 9-screenshot Sprint 4 playtest session (`--playtest-session <dir>`).
 pub fn run_playtest_session(out_dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(out_dir)
         .map_err(|e| format!("Failed to create playtest output dir: {e}"))?;
@@ -1852,17 +2181,28 @@ pub fn run_playtest_session(out_dir: &Path) -> Result<(), String> {
         session.ui_state.anim_time_secs += SIM_DT_F64;
     }
 
-    // 01_main_menu.png
+    // 01_main_menu_5acts.png
     session.ui_state.app_screen = AppScreen::MainMenu;
     session.ui_state.has_existing_save = true;
-    ctx.render_and_save(&mut session, &out_dir.join("01_main_menu.png"))?;
+    ctx.render_and_save(&mut session, &out_dir.join("01_main_menu_5acts.png"))?;
 
-    // 02_studio_daw_drums_4bar.png (Studio DAW with DRUMS selected showing full 64-step 4-bar grid)
+    // 02_studio_2d_fixed_room.png (Unobstructed 2D Illustrated Neukölln Studio with LeadSynth hovered!)
     session.apply_ui_actions(vec![UiAction::ContinueCampaign]);
+    session.ui_state.workbench_open = false;
+    session.ui_state.hovered_studio_hotspot = Some(StudioHotspotId::LeadSynth);
+    let _ = session.world.set_studio_preview(true, 1);
+    for _ in 0..24 {
+        ctx.step_sim(&mut session, &SimInput::default());
+        session.ui_state.anim_time_secs += SIM_DT_F64;
+    }
+    ctx.render_and_save(&mut session, &out_dir.join("02_studio_2d_fixed_room.png"))?;
+    session.ui_state.hovered_studio_hotspot = None;
+
+    // 03_studio_2d_daw_drums.png (2D Studio Room + Bitwig 4-Bar Drum DAW open!)
     session.ui_state.daw.track = DawTrack::Drums;
     session.ui_state.daw.four_bar_view = true;
     session.ui_state.workbench_open = true;
-    let _ = session.world.set_studio_preview(true, 1);
+    session.ui_state.selected_studio_hotspot = Some(StudioHotspotId::DrumMachine);
     for _ in 0..36 {
         ctx.step_sim(
             &mut session,
@@ -1871,58 +2211,62 @@ pub fn run_playtest_session(out_dir: &Path) -> Result<(), String> {
                 ..Default::default()
             },
         );
+        session.ui_state.anim_time_secs += SIM_DT_F64;
     }
-    ctx.render_and_save(&mut session, &out_dir.join("02_studio_daw_drums_4bar.png"))?;
+    ctx.render_and_save(&mut session, &out_dir.join("03_studio_2d_daw_drums.png"))?;
 
-    // 03_studio_daw_synth_piano_roll.png (Studio DAW with 2 LEAD selected showing Piano Roll + 8-knob strip)
-    session.ui_state.daw.track = DawTrack::Synth(1);
-    session.ui_state.selected_slot = 1;
-    for t in 0..30 {
-        let snap = session.world.snapshot();
-        let dummy_pos = snap
-            .enemies
-            .iter()
-            .find(|e| e.kind == EnemyKind::SoundcheckDummy)
-            .map(|e| e.pos)
-            .unwrap_or(Vec2::new(0.8, -1.8));
-        ctx.step_sim(
-            &mut session,
-            &SimInput {
-                aim_world: dummy_pos,
-                slot_held: [false, true, false, false],
-                slot_just_pressed: [false, t % 12 == 0, false, false],
-                workbench_open: true,
-                ..Default::default()
-            },
-        );
-    }
+    // 04_studio_2d_stages_and_monitor.png (2D Studio Room + Sequential Stages 1–8 Corkboard + Spectrum Monitor!)
+    session.ui_state.workbench_open = false;
+    session.ui_state.selected_studio_hotspot = Some(StudioHotspotId::StageCorkboard);
+    session.ui_state.studio_corkboard_open = true;
+    session.ui_state.daw.intel_popover_open = true;
+    session.ui_state.studio_spectrum_monitor_open = true;
     ctx.render_and_save(
         &mut session,
-        &out_dir.join("03_studio_daw_synth_piano_roll.png"),
+        &out_dir.join("04_studio_2d_stages_and_monitor.png"),
     )?;
-
-    // 04_studio_upgrades_popover.png (Studio DAW with [UPGRADES] popover open)
-    session.ui_state.daw.upgrades_popover_open = true;
+    session.ui_state.studio_corkboard_open = false;
     session.ui_state.daw.intel_popover_open = false;
-    ctx.render_and_save(&mut session, &out_dir.join("04_studio_upgrades_popover.png"))?;
-    session.ui_state.daw.upgrades_popover_open = false;
+    session.ui_state.studio_spectrum_monitor_open = false;
+    session.ui_state.selected_studio_hotspot = None;
     let _ = session.world.set_studio_preview(false, 1);
 
-    // 05_stage1_decluttered_hud.png
+    // 05_anechoic_chamber.png (Playable 2.5D Anechoic Chamber + 1–8 Stem Strip & 3-Band Spectrum HUD!)
+    session.apply_ui_actions(vec![UiAction::EnterAnechoicChamber]);
+    ctx.sync_session_to_dsp(&session);
+    for t in 0..120u32 {
+        let snap = session.world.snapshot();
+        let mut input = smart_bot_input(&snap, t);
+        if t < 60 {
+            input.move_vec.x = 1.0;
+            input.aim_world = snap.player.pos + Vec2::new(6.0, 1.5);
+            input.slot_held[1] = true;
+            input.slot_just_pressed[1] = t % 12 == 0;
+        }
+        ctx.step_sim(&mut session, &input);
+        session.ui_state.anim_time_secs += SIM_DT_F64;
+    }
+    ctx.render_and_save(&mut session, &out_dir.join("05_anechoic_chamber.png"))?;
+
+    // 06_stage1_sidescroll_vista.png (Stage 1 Gris-style 2.5D side-scrolling Späti Rain!)
     session.apply_ui_actions(vec![UiAction::LaunchStage(Act1ZoneId::Stage1SpaetiRain)]);
     ctx.sync_session_to_dsp(&session);
-    for t in 0..160u32 {
+    for t in 0..180u32 {
         let snap = session.world.snapshot();
-        let input = smart_bot_input(&snap, t);
+        let mut input = smart_bot_input(&snap, t);
+        if t < 45 {
+            input.move_vec.x = 1.0;
+        }
         ctx.step_sim(&mut session, &input);
+        session.ui_state.anim_time_secs += SIM_DT_F64;
         let cur = session.world.snapshot();
-        if t >= 40 && !cur.attacks.is_empty() && !cur.enemies.is_empty() {
+        if t >= 75 && !cur.attacks.is_empty() && !cur.enemies.is_empty() {
             break;
         }
     }
-    ctx.render_and_save(&mut session, &out_dir.join("05_stage1_decluttered_hud.png"))?;
+    ctx.render_and_save(&mut session, &out_dir.join("06_stage1_sidescroll_vista.png"))?;
 
-    // Unlock all 8 stages on the ephemeral profile so we can showcase Stage 4 & 8 cleanly
+    // Unlock all 8 stages on the ephemeral profile so we can showcase Stage 4, 6 & 8 cleanly
     let mut full_unlock_profile = SaveProfile {
         highest_unlocked_stage: 8,
         signal_shards: 450,
@@ -1933,56 +2277,66 @@ pub fn run_playtest_session(out_dir: &Path) -> Result<(), String> {
     session.world.apply_save_profile(&full_unlock_profile);
     session.world.sync_to_save_profile(&mut session.ui_state.save_profile);
 
-    // 06_stage4_midboss.png
+    // 07_stage4_boiler_midboss.png
     assert!(session.world.enter_stage(Act1ZoneId::Stage4BoilerMidBoss));
     session.ui_state.app_screen = AppScreen::InGame;
+    session.side_camera = SideScrollCamera::new(session.world.snapshot().player.pos);
     ctx.sync_session_to_dsp(&session);
     for t in 0..240u32 {
         let snap = session.world.snapshot();
         let input = smart_bot_input(&snap, t);
         ctx.step_sim(&mut session, &input);
+        session.ui_state.anim_time_secs += SIM_DT_F64;
         let cur = session.world.snapshot();
         if t >= 90 && (!cur.hazards.is_empty() || !cur.attacks.is_empty()) {
             break;
         }
     }
-    ctx.render_and_save(&mut session, &out_dir.join("06_stage4_midboss.png"))?;
+    ctx.render_and_save(&mut session, &out_dir.join("07_stage4_boiler_midboss.png"))?;
 
-    // 07_stage8_boss.png
-    assert!(session.world.enter_stage(Act1ZoneId::Stage8SubstationBoss));
+    // 08_stage6_clank_towers.png (Stage 6 Relay Towers vertical climb + Clank platforms!)
+    assert!(session.world.enter_stage(Act1ZoneId::Stage6RelayPerimeter));
     session.ui_state.app_screen = AppScreen::InGame;
+    session.side_camera = SideScrollCamera::new(session.world.snapshot().player.pos);
     ctx.sync_session_to_dsp(&session);
     for t in 0..160u32 {
         let snap = session.world.snapshot();
+        let mut input = smart_bot_input(&snap, t);
+        if t < 60 {
+            input.move_vec.x = 1.0;
+            if t == 25 {
+                input.jump_pressed = true;
+            }
+            input.jump_held = (25..50).contains(&t);
+        }
+        ctx.step_sim(&mut session, &input);
+        session.ui_state.anim_time_secs += SIM_DT_F64;
+        let cur = session.world.snapshot();
+        if t >= 65 && !cur.attacks.is_empty() {
+            break;
+        }
+    }
+    ctx.render_and_save(&mut session, &out_dir.join("08_stage6_clank_towers.png"))?;
+
+    // 09_stage8_substation_boss.png (Stage 8 multi-tier Boss Cathedral vs. The Eviction Transformer!)
+    assert!(session.world.enter_stage(Act1ZoneId::Stage8SubstationBoss));
+    session.ui_state.app_screen = AppScreen::InGame;
+    session.side_camera = SideScrollCamera::new(session.world.snapshot().player.pos);
+    ctx.sync_session_to_dsp(&session);
+    for t in 0..180u32 {
+        let snap = session.world.snapshot();
         let input = smart_bot_input(&snap, t);
         ctx.step_sim(&mut session, &input);
+        session.ui_state.anim_time_secs += SIM_DT_F64;
         let cur = session.world.snapshot();
-        if t >= 45 && !cur.attacks.is_empty() {
+        if t >= 55 && !cur.attacks.is_empty() {
             break;
         }
     }
-    ctx.render_and_save(&mut session, &out_dir.join("07_stage8_boss.png"))?;
-
-    // 08_custom_level_playtest.png — Load stage_03_altbau_hinterhof.level.ron via LevelRegistry::load_level_file
-    let level_path = LevelRegistry::resolve_assets_dir()
-        .map(|d| d.join("levels").join("stage_03_altbau_hinterhof.level.ron"))
-        .unwrap_or_else(|| std::path::PathBuf::from("assets/levels/stage_03_altbau_hinterhof.level.ron"));
-    let custom_lvl = LevelRegistry::load_level_file(&level_path)?;
-    let mut custom_session = KraftwerkSession::new_with_custom_level(Some(custom_lvl), false)?;
-    ctx.sync_session_to_dsp(&custom_session);
-    for t in 0..160u32 {
-        let snap = custom_session.world.snapshot();
-        let input = smart_bot_input(&snap, t);
-        ctx.step_sim(&mut custom_session, &input);
-        let cur = custom_session.world.snapshot();
-        if t >= 45 && !cur.attacks.is_empty() && !cur.enemies.is_empty() {
-            break;
-        }
-    }
-    ctx.render_and_save(&mut custom_session, &out_dir.join("08_custom_level_playtest.png"))?;
+    ctx.render_and_save(&mut session, &out_dir.join("09_stage8_substation_boss.png"))?;
 
     println!(
-        "KRAFTWERK playtest-session PASSED | GPU: {} | Generated 8 PNGs in {}",
+        "KRAFTWERK playtest-session PASSED | GPU: {} | Generated 9 PNGs in {}",
         ctx.gpu.adapter_name,
         out_dir.display()
     );

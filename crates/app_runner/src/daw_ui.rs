@@ -5,18 +5,19 @@ use egui::{
     Order, Pos2, Rect, RichText, ScrollArea, Sense, Slider, Stroke, StrokeKind, Ui,
     Vec2 as EguiVec2,
 };
-use engine_core::{CompiledPatchStats, UpgradeKind};
+use engine_core::{CompiledPatchStats, SpectralMixState, UpgradeKind};
 use game_data::{
-    Act1ZoneId, AoiPaletteId, BeatGrooveTier, BeatPattern, DrumInstrument, LfoTarget,
+    Act1ZoneId, AoiPaletteId, BeatGrooveTier, BeatPattern, ChannelId, DrumInstrument, LfoTarget,
     PatchCartridge, PlayerUpgrades, SoundcheckMode, StepVelocity, SynthEngine, VisualPalette,
     Waveform, WaveformKind, BEAT_BARS, BEAT_TOTAL_STEPS, STEPS_PER_BAR,
 };
+use vector_render::studio_2d_hotspots;
 
 use crate::knob::{draw_adsr_curve, draw_filter_curve, rotary_knob};
 use crate::piano_roll::{draw_piano_roll_panel, PianoRollUiState};
 use crate::ui::{
-    rgba_to_color32, UiAction, UiFrameData, UiState, ACID_MAGENTA, BG_INK, BG_SLATE, NEON_CYAN,
-    PANEL_BORDER, SODIUM_AMBER, TEXT_LIGHT, TEXT_MUTED,
+    UiAction, UiFrameData, UiState, ACID_MAGENTA, BG_INK, BG_SLATE, NEON_CYAN, PANEL_BORDER,
+    SODIUM_AMBER, TEXT_LIGHT, TEXT_MUTED,
 };
 
 /// Formats an internal patch identifier (e.g. `"Act1_Neukoelln_Sub"`) into a clean display name.
@@ -217,8 +218,9 @@ fn short_stage_label(zone: Act1ZoneId) -> String {
     }
 }
 
-/// Draws the full Split-Horizon Studio DAW:
-/// Top 38 px header bar + optional popovers + 22 px hint strip + bottom ~58% Bitwig/Ableton DAW deck.
+/// Draws the Fixed 2D Illustrated Studio Hub top 38 px bar, optional popovers
+/// (Stage Corkboard, Live 3-Band Studio Spectrum Monitor, Upgrades), floating hotspot tooltip,
+/// and the slide-up Bitwig/Ableton bottom-dock DAW drawer when `state.workbench_open` is true.
 pub fn draw_studio_daw(
     ctx: &Context,
     state: &mut UiState,
@@ -232,21 +234,30 @@ pub fn draw_studio_daw(
 
     draw_top_studio_header(ctx, state, data, screen_w, actions);
 
-    if state.daw.intel_popover_open {
+    if state.studio_corkboard_open || state.daw.intel_popover_open {
         draw_intel_popover(ctx, state, data, actions);
     }
     if state.daw.upgrades_popover_open {
         draw_upgrades_popover(ctx, state, data, actions);
     }
-
-    if !state.daw.hint_dismissed
-        && !state.daw.intel_popover_open
-        && !state.daw.upgrades_popover_open
-    {
-        draw_onboarding_hint_strip(ctx, state, screen_w, screen_h - daw_h - 22.0);
+    if state.studio_spectrum_monitor_open {
+        draw_spectrum_monitor_popover(ctx, state, data, actions);
     }
 
-    draw_bottom_daw_deck(ctx, state, data, screen_w, daw_h, actions);
+    if state.workbench_open {
+        if !state.daw.hint_dismissed
+            && !state.studio_corkboard_open
+            && !state.daw.intel_popover_open
+            && !state.daw.upgrades_popover_open
+            && !state.studio_spectrum_monitor_open
+        {
+            draw_onboarding_hint_strip(ctx, state, screen_w, screen_h - daw_h - 22.0);
+        }
+        draw_bottom_daw_deck(ctx, state, data, screen_w, daw_h, actions);
+    } else if data.snapshot.zone == Act1ZoneId::NeukoellnWgStudio {
+        draw_studio_2d_hotspot_tooltip(ctx, state, screen_rect);
+        draw_studio_status_toast(ctx, state, screen_w, screen_h);
+    }
 }
 
 fn draw_top_studio_header(
@@ -258,6 +269,7 @@ fn draw_top_studio_header(
 ) {
     let snap = data.snapshot;
     let target = state.selected_upcoming_stage;
+    let in_anechoic = snap.zone == Act1ZoneId::AnechoicChamber;
 
     Area::new(Id::unique("studio_daw_top_header"))
         .fade_in(false)
@@ -273,78 +285,111 @@ fn draw_top_studio_header(
                     ui.set_width((screen_w - 20.0).max(100.0));
                     ui.set_height(28.0);
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.spacing_mut().item_spacing.x = 5.0;
 
-                        // Stage cycling: < STAGE N · DISPLAY NAME >
-                        if ui
-                            .add(
-                                Button::new(RichText::new("<").font(FontId::monospace(11.0)).strong())
+                        if in_anechoic {
+                            if ui
+                                .add(
+                                    Button::new(
+                                        RichText::new("← RETURN TO STUDIO")
+                                            .font(FontId::monospace(10.0))
+                                            .strong()
+                                            .color(BG_INK),
+                                    )
+                                    .fill(SODIUM_AMBER)
+                                    .min_size(EguiVec2::new(146.0, 24.0)),
+                                )
+                                .clicked()
+                            {
+                                actions.push(UiAction::ReturnToStudio);
+                            }
+                        } else {
+                            // [STAGES 1-8] Corkboard popover
+                            let stages_active = state.studio_corkboard_open || state.daw.intel_popover_open;
+                            let stages_lbl = if let Some(n) = target.stage_number() {
+                                format!("STAGES 1–8 (S{n})")
+                            } else {
+                                "STAGES 1–8 (B-SIDE)".to_string()
+                            };
+                            if ui
+                                .add(
+                                    Button::new(
+                                        RichText::new(stages_lbl)
+                                            .font(FontId::monospace(10.0))
+                                            .strong()
+                                            .color(if stages_active { BG_INK } else { NEON_CYAN }),
+                                    )
+                                    .fill(if stages_active { NEON_CYAN } else { BG_SLATE })
+                                    .min_size(EguiVec2::new(124.0, 24.0)),
+                                )
+                                .clicked()
+                            {
+                                let next = !stages_active;
+                                state.studio_corkboard_open = next;
+                                state.daw.intel_popover_open = next;
+                                if next {
+                                    state.daw.upgrades_popover_open = false;
+                                    state.studio_spectrum_monitor_open = false;
+                                }
+                            }
+
+                            // [ANECHOIC CHAMBER]
+                            if ui
+                                .add(
+                                    Button::new(
+                                        RichText::new("ANECHOIC CHAMBER")
+                                            .font(FontId::monospace(10.0))
+                                            .strong()
+                                            .color(TEXT_LIGHT),
+                                    )
                                     .fill(BG_SLATE)
-                                    .min_size(EguiVec2::new(24.0, 24.0)),
-                            )
-                            .clicked()
-                        {
-                            let prev = cycle_unlocked_stage(
-                                target,
-                                state.save_profile.highest_unlocked_stage,
-                                state.save_profile.b_side_unlocked,
-                                -1,
-                            );
-                            state.selected_upcoming_stage = prev;
-                            actions.push(UiAction::SetStudioAuditionStage(prev));
+                                    .stroke(Stroke::new(1.0, NEON_CYAN))
+                                    .min_size(EguiVec2::new(132.0, 24.0)),
+                                )
+                                .clicked()
+                            {
+                                actions.push(UiAction::EnterAnechoicChamber);
+                            }
                         }
 
-                        Frame::new()
-                            .fill(BG_SLATE)
-                            .stroke(Stroke::new(1.0, NEON_CYAN))
-                            .corner_radius(CornerRadius::same(2))
-                            .inner_margin(Margin::symmetric(8, 3))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(short_stage_label(target))
-                                        .font(FontId::monospace(11.0))
-                                        .strong()
-                                        .color(NEON_CYAN),
-                                );
-                            });
-
-                        if ui
-                            .add(
-                                Button::new(RichText::new(">").font(FontId::monospace(11.0)).strong())
-                                    .fill(BG_SLATE)
-                                    .min_size(EguiVec2::new(24.0, 24.0)),
-                            )
-                            .clicked()
-                        {
-                            let next = cycle_unlocked_stage(
-                                target,
-                                state.save_profile.highest_unlocked_stage,
-                                state.save_profile.b_side_unlocked,
-                                1,
-                            );
-                            state.selected_upcoming_stage = next;
-                            actions.push(UiAction::SetStudioAuditionStage(next));
-                        }
-
-                        // [INTEL] popover button
-                        let intel_active = state.daw.intel_popover_open;
+                        // [DAW RACK (B)]
+                        let daw_open = state.workbench_open;
                         if ui
                             .add(
                                 Button::new(
-                                    RichText::new("INTEL")
+                                    RichText::new(if daw_open { "DAW RACK (B) ▼" } else { "DAW RACK (B)" })
                                         .font(FontId::monospace(10.0))
                                         .strong()
-                                        .color(if intel_active { BG_INK } else { TEXT_LIGHT }),
+                                        .color(if daw_open { BG_INK } else { TEXT_LIGHT }),
                                 )
-                                .fill(if intel_active { NEON_CYAN } else { BG_SLATE })
-                                .min_size(EguiVec2::new(56.0, 24.0)),
+                                .fill(if daw_open { NEON_CYAN } else { BG_SLATE })
+                                .min_size(EguiVec2::new(112.0, 24.0)),
                             )
                             .clicked()
                         {
-                            state.daw.intel_popover_open = !state.daw.intel_popover_open;
-                            if state.daw.intel_popover_open {
+                            actions.push(UiAction::ToggleStudioConsole);
+                        }
+
+                        // [SPECTRUM MONITOR]
+                        let spec_open = state.studio_spectrum_monitor_open;
+                        if ui
+                            .add(
+                                Button::new(
+                                    RichText::new("SPECTRUM MONITOR")
+                                        .font(FontId::monospace(10.0))
+                                        .strong()
+                                        .color(if spec_open { BG_INK } else { TEXT_LIGHT }),
+                                )
+                                .fill(if spec_open { NEON_CYAN } else { BG_SLATE })
+                                .min_size(EguiVec2::new(132.0, 24.0)),
+                            )
+                            .clicked()
+                        {
+                            state.studio_spectrum_monitor_open = !state.studio_spectrum_monitor_open;
+                            if state.studio_spectrum_monitor_open {
+                                state.studio_corkboard_open = false;
+                                state.daw.intel_popover_open = false;
                                 state.daw.upgrades_popover_open = false;
-                                state.daw.share_popover_open = false;
                             }
                         }
 
@@ -359,53 +404,56 @@ fn draw_top_studio_header(
                                         .color(if upg_active { BG_INK } else { SODIUM_AMBER }),
                                 )
                                 .fill(if upg_active { SODIUM_AMBER } else { BG_SLATE })
-                                .min_size(EguiVec2::new(118.0, 24.0)),
+                                .min_size(EguiVec2::new(116.0, 24.0)),
                             )
                             .clicked()
                         {
                             state.daw.upgrades_popover_open = !state.daw.upgrades_popover_open;
                             if state.daw.upgrades_popover_open {
+                                state.studio_corkboard_open = false;
                                 state.daw.intel_popover_open = false;
-                                state.daw.share_popover_open = false;
+                                state.studio_spectrum_monitor_open = false;
                             }
                         }
 
-                        // Right-aligned controls: Soundcheck selector, DPS chip, Hide DAW, LOCK RIG CTA
+                        // Right-aligned controls: DPS chip + prominent LAUNCH STAGE N CTA
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
 
-                            let cta_lbl = if let Some(n) = target.stage_number() {
-                                format!("▶ LOCK RIG & START STAGE {n}")
-                            } else {
-                                "▶ LOCK RIG & START B-SIDE".to_string()
-                            };
-                            let cta_btn = Button::new(
-                                RichText::new(cta_lbl)
-                                    .font(FontId::monospace(11.0))
-                                    .strong()
-                                    .color(BG_INK),
-                            )
-                            .fill(NEON_CYAN)
-                            .stroke(Stroke::new(1.5, Color32::WHITE))
-                            .min_size(EguiVec2::new(210.0, 26.0));
-                            if ui.add(cta_btn).clicked() {
-                                state.daw.intel_popover_open = false;
-                                state.daw.upgrades_popover_open = false;
-                                state.daw.share_popover_open = false;
-                                actions.push(UiAction::LaunchStage(target));
-                            }
-
-                            if ui
-                                .add(
-                                    Button::new(
-                                        RichText::new("HIDE DAW (B)")
-                                            .font(FontId::monospace(9.5))
-                                            .color(TEXT_MUTED),
-                                    )
-                                    .fill(BG_SLATE)
-                                    .min_size(EguiVec2::new(92.0, 24.0)),
+                            if !in_anechoic {
+                                let cta_lbl = if let Some(n) = target.stage_number() {
+                                    format!("▶ LAUNCH STAGE {n}")
+                                } else {
+                                    "▶ LAUNCH B-SIDE".to_string()
+                                };
+                                let cta_btn = Button::new(
+                                    RichText::new(cta_lbl)
+                                        .font(FontId::monospace(11.0))
+                                        .strong()
+                                        .color(BG_INK),
                                 )
-                                .clicked()
+                                .fill(NEON_CYAN)
+                                .stroke(Stroke::new(1.5, Color32::WHITE))
+                                .min_size(EguiVec2::new(166.0, 26.0));
+                                if ui.add(cta_btn).clicked() {
+                                    state.studio_corkboard_open = false;
+                                    state.daw.intel_popover_open = false;
+                                    state.daw.upgrades_popover_open = false;
+                                    state.studio_spectrum_monitor_open = false;
+                                    actions.push(UiAction::LaunchStage(target));
+                                }
+                            } else if daw_open
+                                && ui
+                                    .add(
+                                        Button::new(
+                                            RichText::new("HIDE DAW (B)")
+                                                .font(FontId::monospace(9.5))
+                                                .color(TEXT_MUTED),
+                                        )
+                                        .fill(BG_SLATE)
+                                        .min_size(EguiVec2::new(92.0, 24.0)),
+                                    )
+                                    .clicked()
                             {
                                 actions.push(UiAction::ToggleStudioConsole);
                             }
@@ -429,30 +477,6 @@ fn draw_top_studio_header(
                                         );
                                     });
                             }
-
-                            let cur_mode = snap.soundcheck_mode;
-                            ComboBox::from_id_salt("studio_header_soundcheck")
-                                .selected_text(
-                                    RichText::new(format!(
-                                        "SOUNDCHECK: {}",
-                                        cur_mode.label().to_uppercase()
-                                    ))
-                                    .font(FontId::monospace(9.5))
-                                    .color(NEON_CYAN),
-                                )
-                                .width(172.0)
-                                .show_ui(ui, |ui| {
-                                    for (mode, lbl) in [
-                                        (SoundcheckMode::Standard, "Standard"),
-                                        (SoundcheckMode::Shielded, "Shielded"),
-                                        (SoundcheckMode::NoiseGate, "Noise-Gate (≥32)"),
-                                        (SoundcheckMode::HiPass, "Hi-Pass (<600Hz Deflect)"),
-                                    ] {
-                                        if ui.selectable_label(cur_mode == mode, lbl).clicked() {
-                                            actions.push(UiAction::SetSoundcheckMode(mode));
-                                        }
-                                    }
-                                });
                         });
                     });
                 });
@@ -480,12 +504,12 @@ fn draw_intel_popover(
                 .corner_radius(CornerRadius::same(3))
                 .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
-                    ui.set_width(540.0);
+                    ui.set_width(500.0);
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(format!(
-                                "STAGE INTEL // {} · {:.0} BPM · {}",
-                                target.display_name(),
+                                "BERLIN U-BAHN STAGE CORKBOARD // {} · {:.0} BPM · {}",
+                                short_stage_label(target),
                                 prof.bpm,
                                 prof.scale.name().to_uppercase()
                             ))
@@ -495,15 +519,26 @@ fn draw_intel_popover(
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("×").clicked() {
+                                state.studio_corkboard_open = false;
                                 state.daw.intel_popover_open = false;
                             }
                         });
                     });
                     ui.separator();
 
-                    // Stage selector dots 1..8 (+ B-Side) on a single row
+                    // Stage selector dots 1..8 (+ B-Side) on a single row (strictly sequential!)
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing = EguiVec2::new(3.0, 2.0);
+                        if ui.small_button("<").clicked() {
+                            let prev = cycle_unlocked_stage(
+                                target,
+                                save.highest_unlocked_stage,
+                                save.b_side_unlocked,
+                                -1,
+                            );
+                            state.selected_upcoming_stage = prev;
+                            actions.push(UiAction::SetStudioAuditionStage(prev));
+                        }
                         for zone in Act1ZoneId::ALL_STAGES {
                             let n = zone.stage_number().unwrap_or(1);
                             let unlocked = n <= save.highest_unlocked_stage;
@@ -537,6 +572,16 @@ fn draw_intel_popover(
                                 state.selected_upcoming_stage = zone;
                                 actions.push(UiAction::SetStudioAuditionStage(zone));
                             }
+                        }
+                        if ui.small_button(">").clicked() {
+                            let next = cycle_unlocked_stage(
+                                target,
+                                save.highest_unlocked_stage,
+                                save.b_side_unlocked,
+                                1,
+                            );
+                            state.selected_upcoming_stage = next;
+                            actions.push(UiAction::SetStudioAuditionStage(next));
                         }
                         if save.b_side_unlocked {
                             let b_sel = target == Act1ZoneId::BSideKottiUnderground;
@@ -604,6 +649,356 @@ fn draw_intel_popover(
                             .color(ACID_MAGENTA),
                         );
                     }
+
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let launch_lbl = if let Some(n) = target.stage_number() {
+                            format!("▶ LAUNCH STAGE {n}")
+                        } else {
+                            "▶ LAUNCH B-SIDE".to_string()
+                        };
+                        if ui
+                            .add(
+                                Button::new(
+                                    RichText::new(launch_lbl)
+                                        .font(FontId::monospace(10.5))
+                                        .strong()
+                                        .color(BG_INK),
+                                )
+                                .fill(NEON_CYAN)
+                                .min_size(EguiVec2::new(148.0, 24.0)),
+                            )
+                            .clicked()
+                        {
+                            state.studio_corkboard_open = false;
+                            state.daw.intel_popover_open = false;
+                            actions.push(UiAction::LaunchStage(target));
+                        }
+                        if ui
+                            .add(
+                                Button::new(
+                                    RichText::new("TEST IN ANECHOIC CHAMBER")
+                                        .font(FontId::monospace(9.0))
+                                        .color(TEXT_LIGHT),
+                                )
+                                .fill(BG_SLATE)
+                                .min_size(EguiVec2::new(172.0, 24.0)),
+                            )
+                            .clicked()
+                        {
+                            state.studio_corkboard_open = false;
+                            state.daw.intel_popover_open = false;
+                            actions.push(UiAction::EnterAnechoicChamber);
+                        }
+                        let cur_mode = data.snapshot.soundcheck_mode;
+                        ComboBox::from_id_salt("studio_corkboard_soundcheck")
+                            .selected_text(
+                                RichText::new(format!(
+                                    "DUMMY: {}",
+                                    cur_mode.label().to_uppercase()
+                                ))
+                                .font(FontId::monospace(8.5))
+                                .color(NEON_CYAN),
+                            )
+                            .width(146.0)
+                            .show_ui(ui, |ui| {
+                                for (mode, lbl) in [
+                                    (SoundcheckMode::Standard, "Standard"),
+                                    (SoundcheckMode::Shielded, "Shielded"),
+                                    (SoundcheckMode::NoiseGate, "Noise-Gate (≥32)"),
+                                    (SoundcheckMode::HiPass, "Hi-Pass (<600Hz Deflect)"),
+                                ] {
+                                    if ui.selectable_label(cur_mode == mode, lbl).clicked() {
+                                        actions.push(UiAction::SetSoundcheckMode(mode));
+                                    }
+                                }
+                            });
+                    });
+                });
+        });
+}
+
+fn draw_spectrum_monitor_popover(
+    ctx: &Context,
+    state: &mut UiState,
+    data: &UiFrameData<'_>,
+    actions: &mut Vec<UiAction>,
+) {
+    let spec = &data.snapshot.spectrum;
+    let preview_on = data.snapshot.studio_preview_playing;
+
+    Area::new(Id::unique("studio_spectrum_monitor_popover"))
+        .fade_in(false)
+        .fixed_pos(Pos2::new(538.0, 42.0))
+        .order(Order::Tooltip)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(11, 13, 20, 248))
+                .stroke(Stroke::new(1.5, NEON_CYAN))
+                .corner_radius(CornerRadius::same(3))
+                .inner_margin(Margin::symmetric(12, 9))
+                .show(ui, |ui| {
+                    ui.set_width(450.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("STUDIO MONITORS // LIVE 3-BAND SPECTRUM PREVIEW")
+                                .font(FontId::monospace(10.5))
+                                .strong()
+                                .color(NEON_CYAN),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("×").clicked() {
+                                state.studio_spectrum_monitor_open = false;
+                            }
+                        });
+                    });
+                    ui.separator();
+
+                    // Mix State Pill + Preview Play Toggle
+                    let (mix_lbl, mix_col) = match spec.mix_state {
+                        SpectralMixState::MasteredFlow => ("MASTERED FLOW (+15% SPD / CRIT)", NEON_CYAN),
+                        SpectralMixState::BreakdownStealth => ("BREAKDOWN STEALTH (2× COOLING)", TEXT_MUTED),
+                        SpectralMixState::LowMudClip => ("LOW MUD CLIP! (MUTE BASS/KICK)", SODIUM_AMBER),
+                        SpectralMixState::MidBoxyClip => ("MID BOXY CLIP! (+HEAT)", SODIUM_AMBER),
+                        SpectralMixState::HighShrillClip => ("HIGH SHRILL CLIP!", ACID_MAGENTA),
+                        SpectralMixState::MasterOverload => ("MASTER OVERLOAD! (>100% FUSE)", ACID_MAGENTA),
+                    };
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(
+                                Button::new(
+                                    RichText::new(if preview_on { "■ STOP MIX" } else { "▶ PREVIEW MIX" })
+                                        .font(FontId::monospace(10.0))
+                                        .strong()
+                                        .color(BG_INK),
+                                )
+                                .fill(if preview_on { ACID_MAGENTA } else { NEON_CYAN })
+                                .min_size(EguiVec2::new(112.0, 22.0)),
+                            )
+                            .clicked()
+                        {
+                            actions.push(UiAction::SetStudioPreview(!preview_on, state.selected_slot));
+                        }
+                        if ui
+                            .add(
+                                Button::new(
+                                    RichText::new("PULSE SOUNDCHECK")
+                                        .font(FontId::monospace(9.5))
+                                        .color(SODIUM_AMBER),
+                                )
+                                .fill(BG_SLATE)
+                                .min_size(EguiVec2::new(124.0, 22.0)),
+                            )
+                            .clicked()
+                        {
+                            actions.push(UiAction::FireSoundcheckSlot(state.selected_slot));
+                        }
+                        Frame::new()
+                            .fill(BG_INK)
+                            .stroke(Stroke::new(1.0, mix_col))
+                            .corner_radius(CornerRadius::same(2))
+                            .inner_margin(Margin::symmetric(6, 3))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(mix_lbl)
+                                        .font(FontId::monospace(9.0))
+                                        .strong()
+                                        .color(mix_col),
+                                );
+                            });
+                    });
+
+                    ui.add_space(6.0);
+                    // Live 3-Band Vertical Spectrum Bars with 85% headroom line
+                    let bands = [
+                        ("LOW", spec.low, SODIUM_AMBER),
+                        ("MID", spec.mid, NEON_CYAN),
+                        ("HIGH", spec.high, ACID_MAGENTA),
+                        ("TOTAL", spec.total_energy, TEXT_LIGHT),
+                    ];
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        for (lbl, val, col) in bands {
+                            ui.vertical(|ui| {
+                                let (rect, _) = ui.allocate_exact_size(
+                                    EguiVec2::new(98.0, 74.0),
+                                    Sense::hover(),
+                                );
+                                let p = ui.painter();
+                                p.rect_filled(rect, CornerRadius::same(2), BG_INK);
+                                let norm = (val / 1.2).clamp(0.0, 1.0);
+                                let fill_h = rect.height() * norm;
+                                let bar_col = if val > 1.0 {
+                                    ACID_MAGENTA
+                                } else if val > 0.85 {
+                                    SODIUM_AMBER
+                                } else {
+                                    col
+                                };
+                                if fill_h > 1.0 {
+                                    let fr = Rect::from_min_max(
+                                        Pos2::new(rect.left() + 8.0, rect.bottom() - fill_h),
+                                        Pos2::new(rect.right() - 8.0, rect.bottom()),
+                                    );
+                                    p.rect_filled(
+                                        fr,
+                                        CornerRadius::same(1),
+                                        Color32::from_rgba_unmultiplied(
+                                            bar_col.r(),
+                                            bar_col.g(),
+                                            bar_col.b(),
+                                            175,
+                                        ),
+                                    );
+                                }
+                                // 85% ceiling tick line
+                                let tick_y = rect.bottom() - rect.height() * (0.85 / 1.2);
+                                p.line_segment(
+                                    [Pos2::new(rect.left() + 2.0, tick_y), Pos2::new(rect.right() - 2.0, tick_y)],
+                                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 158, 44, 180)),
+                                );
+                                p.rect_stroke(
+                                    rect,
+                                    CornerRadius::same(2),
+                                    Stroke::new(1.0, PANEL_BORDER),
+                                    StrokeKind::Inside,
+                                );
+                                p.text(
+                                    Pos2::new(rect.center().x, rect.top() + 9.0),
+                                    Align2::CENTER_CENTER,
+                                    format!("{lbl} {:.0}%", val * 100.0),
+                                    FontId::monospace(9.5),
+                                    TEXT_LIGHT,
+                                );
+                            });
+                        }
+                    });
+
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("INTERACTIVE STEM TEST TOGGLES (1–4 ACTIVE, 5–8 ACTS II–V)")
+                            .font(FontId::monospace(9.0))
+                            .color(TEXT_MUTED),
+                    );
+                    ui.horizontal(|ui| {
+                        let ch_colors = [
+                            NEON_CYAN,
+                            SODIUM_AMBER,
+                            Color32::from_rgb(146, 108, 255),
+                            ACID_MAGENTA,
+                        ];
+                        for ch in 0..4 {
+                            let active = spec.channel_active[ch];
+                            let cid = ChannelId::ALL[ch];
+                            let col = ch_colors[ch];
+                            let lbl = format!("{}:{}{}", ch + 1, cid.label(), if active { "" } else { " [M]" });
+                            if ui
+                                .add(
+                                    Button::new(
+                                        RichText::new(lbl)
+                                            .font(FontId::monospace(9.0))
+                                            .strong()
+                                            .color(if active { BG_INK } else { TEXT_MUTED }),
+                                    )
+                                    .fill(if active { col } else { BG_SLATE })
+                                    .min_size(EguiVec2::new(100.0, 22.0)),
+                                )
+                                .clicked()
+                            {
+                                actions.push(UiAction::ToggleChannel(ch));
+                            }
+                        }
+                    });
+                });
+        });
+}
+
+fn draw_studio_2d_hotspot_tooltip(ctx: &Context, state: &UiState, screen_rect: Rect) {
+    let Some(hov_id) = state.hovered_studio_hotspot else {
+        return;
+    };
+    let Some(hs) = studio_2d_hotspots().iter().find(|h| h.id == hov_id) else {
+        return;
+    };
+    let norm_rect = state.hovered_studio_rect.unwrap_or(hs.norm_rect);
+    let w = screen_rect.width();
+    let h = screen_rect.height();
+    let cx = ((norm_rect[0] + norm_rect[2]) * 0.5 * w).clamp(150.0, (w - 150.0).max(150.0));
+    let is_desk_hardware = matches!(
+        hov_id,
+        vector_render::StudioHotspotId::DrumMachine
+            | vector_render::StudioHotspotId::LeadSynth
+            | vector_render::StudioHotspotId::BassSynth
+            | vector_render::StudioHotspotId::PadSynth
+            | vector_render::StudioHotspotId::ReservedRacks
+            | vector_render::StudioHotspotId::StudioMonitors
+    );
+    let top_y = if is_desk_hardware {
+        (norm_rect[3] * h + 6.0).clamp(44.0, (h - 70.0).max(44.0))
+    } else {
+        (norm_rect[1] * h - 62.0).clamp(44.0, (h - 86.0).max(44.0))
+    };
+
+    Area::new(Id::unique("studio_2d_hotspot_tooltip"))
+        .fade_in(false)
+        .fixed_pos(Pos2::new(cx - 140.0, top_y))
+        .order(Order::Tooltip)
+        .interactable(false)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(11, 13, 20, 236))
+                .stroke(Stroke::new(1.5, NEON_CYAN))
+                .corner_radius(CornerRadius::same(2))
+                .inner_margin(Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.set_width(260.0);
+                    ui.label(
+                        RichText::new(hs.label)
+                            .font(FontId::monospace(10.5))
+                            .strong()
+                            .color(NEON_CYAN),
+                    );
+                    ui.label(
+                        RichText::new(hs.subtitle)
+                            .font(FontId::monospace(9.0))
+                            .color(TEXT_LIGHT),
+                    );
+                });
+        });
+}
+
+fn draw_studio_status_toast(
+    ctx: &Context,
+    state: &mut UiState,
+    screen_w: f32,
+    screen_h: f32,
+) {
+    let Some((msg, is_ok)) = state.status_message.clone() else {
+        return;
+    };
+    let border = if is_ok { NEON_CYAN } else { ACID_MAGENTA };
+    Area::new(Id::unique("studio_2d_status_toast"))
+        .fade_in(false)
+        .fixed_pos(Pos2::new((screen_w * 0.5 - 230.0).max(12.0), (screen_h - 48.0).max(48.0)))
+        .order(Order::Foreground)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(11, 13, 20, 238))
+                .stroke(Stroke::new(1.2, border))
+                .corner_radius(CornerRadius::same(2))
+                .inner_margin(Margin::symmetric(12, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(msg)
+                                .font(FontId::monospace(10.0))
+                                .strong()
+                                .color(border),
+                        );
+                        if ui.small_button("×").clicked() {
+                            state.status_message = None;
+                        }
+                    });
                 });
         });
 }
@@ -618,7 +1013,7 @@ fn draw_upgrades_popover(
 
     Area::new(Id::unique("studio_upgrades_popover"))
         .fade_in(false)
-        .fixed_pos(Pos2::new(12.0, 42.0))
+        .anchor(Align2::RIGHT_TOP, EguiVec2::new(-12.0, 42.0))
         .order(Order::Tooltip)
         .show(ctx, |ui| {
             Frame::new()
@@ -627,7 +1022,7 @@ fn draw_upgrades_popover(
                 .corner_radius(CornerRadius::same(3))
                 .inner_margin(Margin::symmetric(12, 7))
                 .show(ui, |ui| {
-                    ui.set_width(560.0);
+                    ui.set_width(520.0);
                     ui.spacing_mut().item_spacing.y = 3.0;
                     ui.horizontal(|ui| {
                         ui.label(
@@ -789,7 +1184,7 @@ fn draw_onboarding_hint_strip(ctx: &Context, state: &mut UiState, screen_w: f32,
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(
-                                "Paint your 4-bar beat (Space to preview)  →  Click 1–4 tracks to sculpt synths  →  Click LOCK RIG & START STAGE",
+                                "Paint your 4-bar beat (Space to preview)  →  Click 1–4 tracks to sculpt synths  →  Click ▶ LAUNCH STAGE",
                             )
                             .font(FontId::monospace(9.5))
                             .color(TEXT_LIGHT),
@@ -1268,8 +1663,8 @@ fn draw_left_track_column(
             painter.text(
                 Pos2::new(d_rect.left() + 12.0, d_rect.top() + 14.0),
                 Align2::LEFT_CENTER,
-                "DRUMS (4-BAR)",
-                FontId::monospace(10.5),
+                "DRUMS (CH4 · 4-BAR)",
+                FontId::monospace(10.0),
                 if drums_sel { SODIUM_AMBER } else { TEXT_LIGHT },
             );
             painter.text(
@@ -1300,12 +1695,17 @@ fn draw_left_track_column(
             state.daw.track = DawTrack::Drums;
         }
 
-        // 4 Synth Track Headers: 1 SUB · RMB, 2 LEAD · LMB, 3 PAD · Q, 4 PERC · E
-        let synth_headers = ["1 SUB · RMB", "2 LEAD · LMB", "3 PAD · Q", "4 PERC · E"];
-        for i in 0..4 {
+        // 4 Synth Track Headers in canonical ChannelId order:
+        // 1 LEAD · LMB (slot 1), 2 BASS · RMB (slot 0), 3 PADS · Q (slot 2), 4 PARRY · E (slot 3)
+        let canonical_tracks = [
+            (1usize, "1 LEAD · LMB", NEON_CYAN),
+            (0usize, "2 BASS · RMB", SODIUM_AMBER),
+            (2usize, "3 PADS · Q", Color32::from_rgb(146, 108, 255)),
+            (3usize, "4 PARRY · E", ACID_MAGENTA),
+        ];
+        for (i, header_lbl, accent) in canonical_tracks {
             let hud_slot = &snap.rack_slots[i];
             let patch = &data.active_slots[i];
-            let accent = rgba_to_color32(hud_slot.stroke_rgba);
             let selected = state.daw.track == DawTrack::Synth(i);
             let roll = patch.sequencer.effective_piano_roll(patch.slot_type);
             let active_notes = roll.steps.iter().filter(|s| s.degree.is_some()).count();
@@ -1347,7 +1747,7 @@ fn draw_left_track_column(
                 painter.text(
                     Pos2::new(card_rect.left() + 12.0, card_rect.top() + 13.0),
                     Align2::LEFT_CENTER,
-                    synth_headers[i],
+                    header_lbl,
                     FontId::monospace(10.0),
                     if selected { accent } else { TEXT_LIGHT },
                 );
@@ -1466,9 +1866,18 @@ fn draw_drums_editor(
     } else {
         26.0
     };
+    let has_alt_trigger = edited_beat.lanes[DrumInstrument::Snare.index()] != 0
+        || edited_beat.lanes[DrumInstrument::Clap909.index()] != 0
+        || edited_beat.lanes[DrumInstrument::MetallicClank.index()] != 0;
+    let hint_reserved = if has_alt_trigger { 0.0 } else { 18.0 };
     let stem_lane_h = 46.0;
     let ruler_h = 18.0;
-    let rows_avail_h = (ui.available_height() - ruler_h - stem_lane_h - drawer_reserved - 14.0)
+    let rows_avail_h = (ui.available_height()
+        - ruler_h
+        - stem_lane_h
+        - drawer_reserved
+        - hint_reserved
+        - 14.0)
         .max(110.0);
     let row_h = (rows_avail_h / unlocked_drums.len().max(1) as f32).clamp(28.0, 52.0);
 
@@ -1913,6 +2322,13 @@ fn draw_drums_editor(
     }
 
     ui.add_space(4.0);
+    if !has_alt_trigger {
+        ui.label(
+            RichText::new("Tip: Add Snare/Clank for Stage 6+ alternating platforms")
+                .font(FontId::monospace(8.5))
+                .color(SODIUM_AMBER),
+        );
+    }
 
     // 3. Bottom Velocity Stem Lane (~44 px) for selected_drum_lane
     let sel_inst = state.daw.selected_drum_lane;
@@ -2178,8 +2594,13 @@ fn draw_synth_editor(
                         ui.set_width(device_w - 18.0);
                         ui.set_height(total_h - 14.0);
 
-                    let slot_titles = ["1 SUB", "2 LEAD", "3 PAD", "4 PERC"];
-                    let slot_accent = rgba_to_color32(data.snapshot.rack_slots[slot].stroke_rgba);
+                    let slot_titles = ["2 BASS", "1 LEAD", "3 PADS", "4 PARRY"];
+                    let slot_accent = match slot {
+                        1 => NEON_CYAN,
+                        0 => SODIUM_AMBER,
+                        2 => Color32::from_rgb(146, 108, 255),
+                        _ => ACID_MAGENTA,
+                    };
 
                     // Top bar: Slot title + pretty patch name + ACT I · NO FX + [▶ TEST (T)] + [PRESET ▾] + [SHARE ▾]
                     ui.horizontal(|ui| {
@@ -2530,12 +2951,12 @@ fn draw_synth_editor(
                             ("daw_rel", slot),
                             "RELEASE",
                             &mut envelope.release_ms,
-                            10.0..=600.0,
+                            20.0..=2500.0,
                             65.0,
                             "ms",
                             NEON_CYAN,
                             knob_d,
-                            false,
+                            true,
                         )
                         .changed();
                         changed |= rotary_knob(
