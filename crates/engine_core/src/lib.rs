@@ -2513,4 +2513,40 @@ mod tests {
             "Expected SANDBOX TARGETS RESET floating cue"
         );
     }
+
+    #[test]
+    fn live_channel3_pad_accompaniment_plays_and_mutes_cleanly() {
+        let mut world = GameWorld::with_zone(Act1ZoneId::AnechoicChamber);
+        let mut pad_notes_when_on = 0usize;
+        for _ in 0..240 {
+            let cmds = world.step(&SimInput::default());
+            pad_notes_when_on += cmds
+                .iter()
+                .filter(|c| matches!(c, AudioCommand::TriggerNote { slot: 2, .. }))
+                .count();
+        }
+        assert!(
+            pad_notes_when_on > 0,
+            "Channel 3 (Pads) must auto-accompany live 2.5D stages from the Pad Piano Roll when ON"
+        );
+
+        // Toggle Channel 3 (index 2) OFF
+        let mut toggle_off = SimInput::default();
+        toggle_off.channel_toggle_pressed[2] = true;
+        let _ = world.step(&toggle_off);
+        assert!(!world.snapshot().spectrum.channel_active[2]);
+
+        let mut pad_notes_when_off = 0usize;
+        for _ in 0..240 {
+            let cmds = world.step(&SimInput::default());
+            pad_notes_when_off += cmds
+                .iter()
+                .filter(|c| matches!(c, AudioCommand::TriggerNote { slot: 2, .. }))
+                .count();
+        }
+        assert_eq!(
+            pad_notes_when_off, 0,
+            "Muting Channel 3 (Pads) must silence Pad Piano Roll accompaniment immediately"
+        );
+    }
 }

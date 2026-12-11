@@ -189,7 +189,7 @@ pub fn sync_custom_level_audio(
     });
     let rain_level = (level.rain_level * rain_density_scale(settings.rain_density)).clamp(0.0, 1.0);
     let _ = audio.send(DspMessage::SetAmbience {
-        active: rain_level > 0.005,
+        active: true,
         rain_level,
     });
 }
@@ -248,7 +248,7 @@ pub fn sync_settings_for_world(
         let rain_level =
             (lvl.rain_level * rain_density_scale(settings.rain_density)).clamp(0.0, 1.0);
         let _ = audio.send(DspMessage::SetAmbience {
-            active: rain_level > 0.005,
+            active: zone != Act1ZoneId::Act1Victory,
             rain_level,
         });
     } else {

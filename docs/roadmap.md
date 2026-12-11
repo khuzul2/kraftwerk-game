@@ -68,9 +68,16 @@
 - **Sprint 4 (Simplified UX & Decluttered Combat HUD):** Single focused Act I rig (no Bank clutter), clean split-horizon Studio header popovers, decluttered 2-bar Combat HUD, auto-fading dialogue toasts, and `Space` DAW preview.
 - **Sprint 5 (Audits & Dual Standalone `.exe` Packaging):** Advisor + Game Designer audits, visual inspection of editor & new DAW screenshots, and shipping `dist/kraftwerk.exe` + `dist/kraftwerk_editor.exe` + editable `dist/assets/` configs.
 
-## 5. Post-Demo Expansion (Acts II–V — Scoped After Act I Iteration 2)
-Once the Act I Demo validates combat feel, onboarding, and community `.patch.ron` reception:
-- Act II (Mauerpark / Kreuzberg DIY + LFO/BBD + Resistor Baron + Minor Pentatonic/Dorian)
-- Act III (U-Bahn / Bunker Clubs + 4-op FM/Sidechain + The Monolith + Phrygian/Phrygian Dominant)
-- Act IV (Thermal Power Plant + Granular/Freeze/Phase-Bridges + Kira / VOLT-09 + Locrian/In Sen)
-- Act V (Euclid Arena 140 BPM Finale + Mastering Chain + Harmonic Minor)
+## 5. Iteration 3 — Fixed 2D Studio Hub, Anechoic Chamber, *Gris*-Inspired 2.5D Side-Scrolling, Live `1–8` Stems & Frequency Spectrum *(Completed)*
+- **Sprint 1 (Schemas, `1–8` Live Stems & 120 Hz Spectrum):** `ChannelId` (`1–8`), 5-Act campaign metadata & sequential Act/Stage unlocks (`SaveProfile`), 2.5D side-scrolling `.level.ron` schemas, zero-alloc `15 ms` stem crossfades in `synth_dsp`, and 120 Hz deterministic 3-Band `SpectrumState` (`Mastered Flow`, per-band clipping, `THE DROP`, Pad Tail-Walk).
+- **Sprint 2 (2.5D Parallax, Fixed 2D Studio Art & Parkour `anim_rig`):** Concept refs (`15`–`16`), `SideScroll25D` + `SideScrollCamera`, 6-band *Gris*-inspired Berlin musical parallax renderer, Anechoic Chamber live 3-Band Spectrum Wall, Fixed 2D Illustrated Studio Hub (`studio_2d.rs`), and 10 airborne/parkour IK poses in `anim_rig`.
+- **Sprint 3 (120 Hz Side-Scrolling Physics & 2.5D Level Editor):** Swept AABB parkour physics (`Space` Jump + On-Beat Double Jump `Space→Space`, `W`/`S` Ladders, Ledge Grab & Fluid Vault, `S+Space` drop-through, Wall-Slide/Kick, anti-crush Beat Platforms, Clank mute-freeze, Pad Bridges/Tail-Walk/Updrafts, Bass Guard/Reflect/Slam, Spectrum Gates), `anechoic_chamber.level.ron`, and 2.5D Live + Ortho CAD `kraftwerk_editor.exe`.
+- **Sprint 4 (5-Act Menu, Interactive 2D Studio, Anechoic Chamber & Act I 8-Stage Conversion):** 5-Act Main Menu Rail (Act I playable + Acts II–V locked placeholders), clickable Fixed 2D Studio Hub + canonical `1–4` DAW + Stage 1–8 Corkboard + Live Spectrum Monitor, Anechoic Chamber `[B]` hot-edit flow, `1–8` Live Stem Strip + `3-BAND MIX` HUD, and all 8 Act I Stages + B-Side converted to 2.5D side-scrolling stages.
+- **Sprint 5 (Dual Audits, Live Pad Accompaniment, Packaging & Backup):** Advisor + Game Designer P0/P1 polish (ladder anti-teleport, safe `last_safe_pos`, On-Beat Double Jump apex fix, `RMB` Guard overheat fix, live Channel `3` Pad Piano Roll accompaniment, unified spectrum colors, editor auto-fit & toolbar fit), dual standalone `dist/kraftwerk.exe` + `dist/kraftwerk_editor.exe` + editable `dist/assets/` packaging, isolated E2E & 4K benchmark verification, and GitHub backup.
+
+## 6. Post-Demo Expansion (Acts II–V — Scoped After Act I Iteration 3)
+Once Act I validates 2.5D side-scrolling feel, live `1–8` mixing, and community `.level.ron` / `.patch.ron` creation:
+- Act II (Kreuzberg Canal Loft Studio + Stem `5` ARP/Follower + LFO/BBD + Resistor Baron + Minor Pentatonic/Dorian)
+- Act III (Kraftwerk Vault Greenroom Studio + Stem `6` FX/Echo Send + 4-op FM/Sidechain + The Monolith + Phrygian/Phrygian Dominant)
+- Act IV (Turbine Control Booth Studio + Stem `7` MOD/Sidechain + Granular Freeze + Kira / VOLT-09 + Locrian/In Sen)
+- Act V (Euclid Arena Flightcase Studio + Stem `8` MASTER/Granular + Mastering Chain + The Euclid Mainframe + Harmonic Minor)

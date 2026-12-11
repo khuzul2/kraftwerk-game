@@ -1429,13 +1429,16 @@ impl GameWorld {
 
     /// Applies user audio/accessibility/difficulty settings to the simulation world.
     pub fn apply_settings(&mut self, settings: &GameSettings) {
-        let rain_level = {
+        let (zone, rain_level) = {
             let mut sim = self.ecs.resource_mut::<SimState>();
             sim.settings = settings.clone();
-            effective_rain_level(sim.active_level.as_ref(), sim.settings.rain_density)
+            (
+                sim.zone,
+                effective_rain_level(sim.active_level.as_ref(), sim.settings.rain_density),
+            )
         };
         self.pending_audio.push(AudioCommand::SetAmbience {
-            active: rain_level > 0.0,
+            active: zone != Act1ZoneId::Act1Victory,
             rain_level,
         });
     }
@@ -1648,6 +1651,53 @@ impl GameWorld {
                 if let Some(cmd) = note_cmd {
                     let ch = slot_to_channel(studio_slot);
                     self.ecs.resource_mut::<SimState>().channel_env[ch] = 1.0;
+                    cmds.push(cmd);
+                }
+            } else if (is_combat || is_sidescroll)
+                && !is_studio_preview
+                && !fuse_muted
+                && channel_active[2]
+            {
+                // Live Pad Synth (Channel 3 / Slot 2) auto-accompaniment driven by the
+                // player's sculpted Pad Piano Roll so toggling [3] visibly & audibly transforms
+                // every stage and the Anechoic Chamber.
+                let (audio_profile, free_pitch) = {
+                    let sim = self.ecs.resource::<SimState>();
+                    (
+                        sim.active_audio_profile(),
+                        sim.settings.free_pitch_override,
+                    )
+                };
+                let step_16 = (self.clock.sixteenth_index % 16) as u8;
+                let pad_cmd = {
+                    let mut rack = self.ecs.resource_mut::<RackState>();
+                    let bank = rack.active_bank;
+                    let patch = rack.banks[bank][2].clone();
+                    let sustain_ticks = rack.compiled[2].sustain_ticks;
+                    let ev = rack.sequencers[2].step_patch(
+                        &patch,
+                        step_16,
+                        audio_profile.root_midi,
+                        audio_profile.scale,
+                        free_pitch,
+                        false,
+                        false,
+                    );
+                    ev.map(|seq_ev| {
+                        rack.last_midi_notes[2] = seq_ev.midi_note;
+                        AudioCommand::TriggerNote {
+                            slot: 2,
+                            hz: seq_ev.hz,
+                            velocity: if seq_ev.accent { 0.52 } else { 0.40 },
+                            accent: false,
+                            slide: seq_ev.slide,
+                            gate_secs: (sustain_ticks as f32 * SIM_DT).clamp(0.35, 1.35),
+                        }
+                    })
+                };
+                if let Some(cmd) = pad_cmd {
+                    let mut sim = self.ecs.resource_mut::<SimState>();
+                    sim.channel_env[2] = sim.channel_env[2].max(0.68);
                     cmds.push(cmd);
                 }
             }
@@ -2579,7 +2629,7 @@ impl GameWorld {
         }
 
         self.pending_audio.push(AudioCommand::SetAmbience {
-            active: rain_level > 0.0,
+            active: zone != Act1ZoneId::Act1Victory,
             rain_level,
         });
 
@@ -3902,17 +3952,24 @@ impl GameWorld {
         triggered_pylons.dedup_by_key(|(_, id, _)| *id);
         for (py_ent, _, py_pos) in triggered_pylons {
             let mut already_triggered = false;
-            let max_cd = self.ecs.entity(py_ent).get::<PylonChargeMax>().copied();
-            if let (Some(mut py), Some(max_cd)) = (
-                self.ecs.entity_mut(py_ent).get_mut::<VoltagePylon>(),
-                max_cd,
-            ) {
-                if py.charge >= 1.0 {
-                    py.charge = 0.0;
-                    py.cooldown_ticks = max_cd.0;
+            let max_cd = self
+                .ecs
+                .get_entity(py_ent)
+                .ok()
+                .and_then(|e| e.get::<PylonChargeMax>().copied());
+            if let (Ok(mut py_ref), Some(max_cd)) = (self.ecs.get_entity_mut(py_ent), max_cd) {
+                if let Some(mut py) = py_ref.get_mut::<VoltagePylon>() {
+                    if py.charge >= 1.0 {
+                        py.charge = 0.0;
+                        py.cooldown_ticks = max_cd.0;
+                    } else {
+                        already_triggered = true;
+                    }
                 } else {
                     already_triggered = true;
                 }
+            } else {
+                already_triggered = true;
             }
             if already_triggered {
                 continue;
@@ -3953,18 +4010,20 @@ impl GameWorld {
             }
         }
 
-        // Process Supply Crate damage & drops
+        // Process Supply Crate damage & drops (guard against multi-hit same-tick despawn)
         crate_hits.sort_unstable_by_key(|(_, id, _)| *id);
         for (cr_ent, _, dmg) in crate_hits {
             let mut shattered: Option<(Vec2, SupplyDropKind)> = None;
-            if let Some(mut cr) = self.ecs.entity_mut(cr_ent).get_mut::<SupplyCrate>() {
-                cr.hp -= dmg;
-                if cr.hp <= 0.0 {
-                    shattered = Some((cr.pos, cr.drop));
+            if let Ok(mut cr_ref) = self.ecs.get_entity_mut(cr_ent) {
+                if let Some(mut cr) = cr_ref.get_mut::<SupplyCrate>() {
+                    cr.hp -= dmg;
+                    if cr.hp <= 0.0 {
+                        shattered = Some((cr.pos, cr.drop));
+                    }
                 }
             }
             if let Some((pos, drop)) = shattered {
-                self.ecs.despawn(cr_ent);
+                let _ = self.ecs.despawn(cr_ent);
                 cmds.push(AudioCommand::SfxEvent(SfxKind::CrateBreak));
                 self.push_visual_event(VisualEvent::ParticleBurst {
                     pos,

@@ -56,7 +56,7 @@
     dialogue: [
         (
             speaker: "AOI",
-            text: "Brittle grates span the Hinterhof shaft. Bass Slam [S] crashes straight down—and Noise-Gate turrets demand ≥32 Gate Power.",
+            text: "Brittle grates span the Hinterhof shaft. Bass Slam [S] crashes straight down—and Noise-Gate turrets demand >=32 Gate Power.",
         ),
     ],
     reward: (
